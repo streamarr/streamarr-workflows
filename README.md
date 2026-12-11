@@ -41,8 +41,26 @@ the same repository revision as the reusable workflow, while checkout obtains ap
 | --- | --- | --- |
 | `require-jobs` | The calling job's `needs` context and the jobs that may be skipped | Fails unless every needed job succeeded |
 | `setup-ffmpeg` | A streamarr-ffmpeg release tag and the SHA-256 checksum of its archive | `ffmpeg` and `ffprobe` on the `PATH` |
+| `setup-maven` | A checked-out Maven project with `./mvnw`; `seed: 'true'` on the cache writer | Zulu JDK 25 and cached Maven dependencies |
 
 Pin each action to a full commit SHA, as for a workflow call.
+
+### Maven
+
+Have one job per runner architecture call `setup-maven` with `seed: 'true'` before the
+jobs that share its cache. On a miss it runs `dependency:go-offline` and compiles the
+project's test sources with the Maven Wrapper. With `seed-test` set to a fast unit test,
+the seed runs through `verify` to fetch the test provider, formatter and packaging tools
+selected at runtime. It skips integration tests and aggregate coverage during that warm-up.
+The cache is saved when
+the job succeeds. Other jobs call the action with its defaults to restore the cache
+read-only. Java setup keys the cache by OS, architecture, Maven inputs and the caller's
+CI workflow, so changing the pinned cache action in that workflow also rotates the key.
+
+The `cache-hit` output identifies an exact dependency cache hit. A consumer can use it
+to run a verified goal offline and keep ordinary online resolution available on a miss.
+Plugins that download tools at runtime and dependencies activated by other profiles may
+still need network access.
 
 ### Required `build` check
 
