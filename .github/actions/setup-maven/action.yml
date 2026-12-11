@@ -1,0 +1,32 @@
+name: Set up Streamarr Maven
+description: Install Zulu JDK 25 and restore the caller's Maven dependencies.
+inputs:
+  seed:
+    description: Resolve dependencies and allow the job to save a cold cache.
+    required: false
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether the runner restored the exact Maven dependency cache.
+    value: ${{ steps.java.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Java and restore Maven dependencies
+      id: java
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      with:
+        distribution: zulu
+        java-version: '25'
+        cache: maven
+        cache-read-only: ${{ inputs.seed != 'true' }}
+        cache-dependency-path: |
+          **/pom.xml
+          **/.mvn/wrapper/maven-wrapper.properties
+          **/.mvn/extensions.xml
+          **/.mvn/maven.config
+          .github/workflows/ci.yml
+    - name: Populate the Maven dependency cache
+      if: inputs.seed == 'true' && steps.java.outputs.cache-hit != 'true'
+      shell: bash
+      run: ./mvnw --batch-mode --no-transfer-progress dependency:go-offline
