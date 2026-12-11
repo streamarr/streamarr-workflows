@@ -26,7 +26,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
   maven:
-    name: Resolve a Maven dependency offline
+    name: Run a Maven test offline
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -35,11 +35,16 @@ jobs:
       - name: Prepare the test project
         run: |
           cp tests/fixtures/maven-cache/pom.xml pom.xml
+          cp -R tests/fixtures/maven-cache/src src
           ln -s "$(command -v mvn)" mvnw
       - uses: ./.github/actions/setup-maven
         with:
           seed: 'true'
-      - run: ./mvnw --batch-mode --offline dependency:resolve
+          seed-test: CacheFixtureTest
+      - name: Recompile and run the fixture offline
+        run: |
+          rm -rf target
+          ./mvnw --batch-mode --offline -Dtest=CacheFixtureTest test
 
   ffmpeg:
     name: Set up the pinned FFmpeg (${{ matrix.architecture }})

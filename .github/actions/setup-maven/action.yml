@@ -5,6 +5,9 @@ inputs:
     description: Resolve dependencies and allow the job to save a cold cache.
     required: false
     default: 'false'
+  seed-test:
+    description: A fast unit test to exercise the verify lifecycle on a cold seed.
+    required: false
 outputs:
   cache-hit:
     description: Whether the runner restored the exact Maven dependency cache.
@@ -29,4 +32,12 @@ runs:
     - name: Populate the Maven dependency cache
       if: inputs.seed == 'true' && steps.java.outputs.cache-hit != 'true'
       shell: bash
-      run: ./mvnw --batch-mode --no-transfer-progress dependency:go-offline
+      env:
+        SEED_TEST: ${{ inputs.seed-test }}
+      run: |
+        lifecycle=(test-compile)
+        if [[ -n "$SEED_TEST" ]]; then
+          lifecycle=(verify "-Dtest=$SEED_TEST" -DskipITs -Djacoco.aggregate.skip=true)
+        fi
+        ./mvnw --batch-mode --no-transfer-progress \
+          org.apache.maven.plugins:maven-dependency-plugin:3.10.0:go-offline "${lifecycle[@]}"

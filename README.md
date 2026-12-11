@@ -48,8 +48,11 @@ Pin each action to a full commit SHA, as for a workflow call.
 ### Maven
 
 Have one job per runner architecture call `setup-maven` with `seed: 'true'` before the
-jobs that share its cache. On a miss it runs the project's Maven Wrapper with
-`dependency:go-offline` to resolve dependencies and plugins. The cache is saved when
+jobs that share its cache. On a miss it runs `dependency:go-offline` and compiles the
+project's test sources with the Maven Wrapper. With `seed-test` set to a fast unit test,
+the seed runs through `verify` to fetch the test provider, formatter and packaging tools
+selected at runtime. It skips integration tests and aggregate coverage during that warm-up.
+The cache is saved when
 the job succeeds. Other jobs call the action with its defaults to restore the cache
 read-only. Java setup keys the cache by OS, architecture, Maven inputs and the caller's
 CI workflow, so changing the pinned cache action in that workflow also rotates the key.
