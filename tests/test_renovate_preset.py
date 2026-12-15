@@ -1,4 +1,5 @@
 from collections import defaultdict
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 import json
 from pathlib import Path
@@ -8,8 +9,23 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PRESET_REFERENCE = 'github>streamarr/streamarr-workflows:renovate-preset'
-SHARED_WORKFLOWS = 'streamarr/streamarr-workflows'
-LIBRARY = 'org.example:library'
+
+
+@dataclass(frozen=True)
+class Update:
+    package: str
+    manager: str
+    datasource: str
+    type: str = 'patch'
+
+    def of_type(self, update_type):
+        return replace(self, type=update_type)
+
+
+LIBRARY = Update('org.example:library', manager='maven', datasource='maven')
+SHARED_WORKFLOWS = Update('streamarr/streamarr-workflows', manager='github-actions',
+                          datasource='github-digest')
+UPDATE_TYPES = ['digest', 'patch', 'minor', 'major']
 
 
 def read(name):
@@ -20,17 +36,24 @@ def preset():
     return read(PRESET_REFERENCE.split(':')[-1] + '.json')
 
 
-def selects(rule, selector, value):
-    return selector not in rule or any(fnmatchcase(value, pattern) for pattern in rule[selector])
+# Renovate names a custom manager `custom.<name>` when a package rule matches managers.
+def selects(rule, update):
+    manager = 'custom.regex' if update.manager == 'regex' else update.manager
+    values = {'matchPackageNames': update.package, 'matchDepNames': update.package,
+              'matchUpdateTypes': update.type, 'matchManagers': manager,
+              'matchDatasources': update.datasource}
+    unmodelled = {setting for setting in rule if setting.startswith('match')} - values.keys()
+    if unmodelled:
+        raise ValueError(f'The tests do not model {sorted(unmodelled)}')
+    return all(selector not in rule or any(fnmatchcase(value, pattern) for pattern in rule[selector])
+               for selector, value in values.items())
 
 
 # Renovate applies every package rule that selects an update in order, so a later rule wins.
-def policy(rules, package, update_type):
+def policy(rules, update):
     combined = {}
     for rule in rules:
-        if (selects(rule, 'matchPackageNames', package)
-                and selects(rule, 'matchDepNames', package)
-                and selects(rule, 'matchUpdateTypes', update_type)):
+        if selects(rule, update):
             combined.update({setting: value for setting, value in rule.items()
                              if setting != 'description' and not setting.startswith('match')})
     return combined
@@ -38,12 +61,12 @@ def policy(rules, package, update_type):
 
 # Renovate names a group's branch after its slug and, when it separates minor from patch updates,
 # prefixes only the patch updates; an update outside any group gets a branch of its own.
-def branch(config, package, update_type):
-    group = policy(config['packageRules'], package, update_type).get('groupName')
+def branch(config, update):
+    group = policy(config['packageRules'], update).get('groupName')
     if group is None:
-        return f'{package}-{update_type}'
+        return f'{update.package}-{update.type}'
     slug = re.sub(r'\s+', '-', group.strip()).lower()
-    prefix = 'patch-' if update_type == 'patch' and config.get('separateMinorPatch') else ''
+    prefix = 'patch-' if update.type == 'patch' and config.get('separateMinorPatch') else ''
     return prefix + slug
 
 
@@ -67,7 +90,7 @@ class RenovatePresetTests(unittest.TestCase):
     def test_shouldAutomergeGroupedPatchAndDigestUpdatesWhenTheirChecksPass(self):
         for update_type in ['patch', 'digest']:
             with self.subTest(update_type=update_type):
-                adopted = policy(preset()['packageRules'], LIBRARY, update_type)
+                adopted = policy(preset()['packageRules'], LIBRARY.of_type(update_type))
 
                 self.assertIn('groupName', adopted)
                 self.assertIs(adopted['automerge'], True)
@@ -76,35 +99,36 @@ class RenovatePresetTests(unittest.TestCase):
         config = preset()
 
         self.assertIs(config['separateMinorPatch'], True)
-        self.assertNotEqual(branch(config, LIBRARY, 'patch'), branch(config, LIBRARY, 'minor'))
-        self.assertIsNot(policy(config['packageRules'], LIBRARY, 'minor').get('automerge'), True)
+        self.assertNotEqual(branch(config, LIBRARY.of_type('patch')),
+                            branch(config, LIBRARY.of_type('minor')))
+        self.assertIsNot(policy(config['packageRules'], LIBRARY.of_type('minor')).get('automerge'),
+                         True)
 
     def test_shouldNameEachPullRequestAfterTheUpdatesItCarriesWhenUpdatesAreGrouped(self):
         config = preset()
 
         self.assertEqual(
-            {update_type: branch(config, LIBRARY, update_type)
+            {update_type: branch(config, LIBRARY.of_type(update_type))
              for update_type in ['patch', 'minor', 'digest']},
             {'patch': 'patch-dependencies', 'minor': 'dependencies', 'digest': 'digests'})
-        self.assertEqual(branch(config, SHARED_WORKFLOWS, 'digest'), 'shared-workflows')
+        self.assertEqual(branch(config, SHARED_WORKFLOWS.of_type('digest')), 'shared-workflows')
 
     def test_shouldKeepAutomergedAndReviewedUpdatesOnSeparateBranchesWhenTheyArriveTogether(self):
         config = preset()
         automerge_by_branch = defaultdict(set)
-        for package in [LIBRARY, SHARED_WORKFLOWS]:
-            for update_type in ['digest', 'patch', 'minor', 'major']:
-                adopted = policy(config['packageRules'], package, update_type)
-                automerge_by_branch[branch(config, package, update_type)].add(
-                    adopted.get('automerge', False))
+        for dependency in [LIBRARY, SHARED_WORKFLOWS]:
+            for update in [dependency.of_type(update_type) for update_type in UPDATE_TYPES]:
+                adopted = policy(config['packageRules'], update)
+                automerge_by_branch[branch(config, update)].add(adopted.get('automerge', False))
 
         for name, automerge in automerge_by_branch.items():
             with self.subTest(branch=name):
                 self.assertEqual(len(automerge), 1, automerge)
 
     def test_shouldKeepSharedWorkflowUpdatesForHumanReviewWhenMainMoves(self):
-        for update_type in ['digest', 'patch', 'minor', 'major']:
+        for update_type in UPDATE_TYPES:
             with self.subTest(update_type=update_type):
-                adopted = policy(preset()['packageRules'], SHARED_WORKFLOWS, update_type)
+                adopted = policy(preset()['packageRules'], SHARED_WORKFLOWS.of_type(update_type))
 
                 self.assertEqual(adopted['groupName'], 'shared workflows')
                 self.assertIs(adopted['automerge'], False)
@@ -115,10 +139,10 @@ class RenovatePresetTests(unittest.TestCase):
         rules = preset()['packageRules'] + config['packageRules']
 
         self.assertEqual(config['extends'], [PRESET_REFERENCE])
-        for package in [LIBRARY, SHARED_WORKFLOWS]:
-            for update_type in ['digest', 'patch', 'minor', 'major']:
-                with self.subTest(package=package, update_type=update_type):
-                    self.assertIs(policy(rules, package, update_type)['automerge'], False)
+        for dependency in [LIBRARY, SHARED_WORKFLOWS]:
+            for update in [dependency.of_type(update_type) for update_type in UPDATE_TYPES]:
+                with self.subTest(update=update):
+                    self.assertIs(policy(rules, update)['automerge'], False)
 
 
 if __name__ == '__main__':
