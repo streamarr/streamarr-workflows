@@ -1,4 +1,11 @@
 {
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
-  "automerge": false
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>streamarr/streamarr-workflows:renovate-preset"],
+  "packageRules": [
+    {
+      "description": "Every repository runs these workflows and actions, so a person merges each update",
+      "matchPackageNames": ["*"],
+      "automerge": false
+    }
+  ]
 }

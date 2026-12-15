@@ -5,7 +5,8 @@ Shared GitHub Actions workflows and actions for Streamarr CI, releases and image
 Each application owns its build, tests, native image verification, and required `build` check.
 This repository owns Release Please orchestration, stable release validation, and publication
 of the verified multi-architecture image. It also holds the actions that every repository's CI
-shares. Workflows require human review and merge.
+shares and the Renovate preset that every repository extends. Workflows require human review and
+merge.
 
 ## Workflows
 
@@ -30,9 +31,9 @@ commit counts, because GitHub ignores a release's target once its tag exists. A 
 does not exist yet counts by its target. When no release has the tag, nothing changes. A release
 with the tag at another commit, or more than one release with the tag, fails the run.
 
-Pin each cross-repository workflow call to its reviewed full commit SHA. Once a version is
-released, add its version comment so Renovate can propose pin updates. Adopt those updates
-through human-reviewed PRs. Bundled actions use GitHub.com's `$/` references so they run from
+Pin each cross-repository workflow call to its reviewed full commit SHA, followed by the comment
+`# main`. Renovate then proposes each new commit on `main`. The [Renovate preset](#renovate-preset)
+groups those updates into one PR that never automerges, so a person adopts each one. Bundled actions use GitHub.com's `$/` references so they run from
 the same repository revision as the reusable workflow, while checkout obtains application code.
 
 ## Actions
@@ -149,6 +150,36 @@ and release-build serialization.
 The `published-image-<source-revision>` artifact contains `image.json`, the native receipts,
 and Docker's index and metadata. `image.json` records version, source revision, immutable image
 reference, and both native references. Worker-specific contract metadata remains in its OCI label.
+
+## Renovate preset
+
+`renovate-preset.json` is the dependency policy that every Streamarr repository extends:
+
+```json
+{
+  "extends": ["github>streamarr/streamarr-workflows:renovate-preset"]
+}
+```
+
+Renovate tracks every package manager, pins GitHub Actions to commit digests and runs early on
+Monday mornings. Security updates arrive at any time. Patch and digest updates share one PR,
+which automerges when the repository's required checks pass. Minor updates share another PR,
+and a patch release gets its own update even when a newer minor release exists. Updates to this
+repository's workflows and actions share a third PR, which a person merges.
+
+Annotate a `pom.xml` version property that no dependency in the file references, such as an
+override of a version that the parent POM manages, or a property that a profile declares. Name
+its artifact so that Renovate can track it:
+
+```xml
+<!-- renovate: depName=com.google.protobuf:protobuf-java -->
+<protobuf-java.version>4.36.1</protobuf-java.version>
+```
+
+Keep rules that only one repository needs in that repository's `renovate.json`. Renovate applies
+them after the preset's rules, so they take precedence. Renovate reads the preset from `main`, so
+a merged change reaches every repository on its next run. This repository extends the preset too
+and leaves every update for a person to merge.
 
 ## Validation
 
