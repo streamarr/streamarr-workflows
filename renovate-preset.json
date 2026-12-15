@@ -1,0 +1,68 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Keep every dependency of a Streamarr repository current under one policy",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "schedule:earlyMondays",
+    "customManagers:mavenPropertyVersions"
+  ],
+  "semanticCommits": "enabled",
+  "labels": [
+    "dependencies"
+  ],
+  "vulnerabilityAlerts": {
+    "labels": [
+      "dependencies",
+      "security"
+    ],
+    "schedule": [
+      "at any time"
+    ]
+  },
+  "separateMinorPatch": true,
+  "packageRules": [
+    {
+      "description": "Compare annotated pom.xml version properties as Maven versions: an annotation without versioning= leaves an empty versioning that falls back to semver-coerced, which misses releases such as 2.13.4.2",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDatasources": [
+        "maven"
+      ],
+      "versioning": "maven"
+    },
+    {
+      "description": "Group patch updates and automerge when CI passes; separateMinorPatch gives them the patch- branch",
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "groupName": "dependencies",
+      "automerge": true
+    },
+    {
+      "description": "Group minor updates into a single PR",
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "groupName": "dependencies"
+    },
+    {
+      "description": "Group digest updates and automerge when CI passes; separateMinorPatch prefixes only patch branches, so digests would otherwise join the minor PR",
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "groupName": "digests",
+      "automerge": true
+    },
+    {
+      "description": "Adopt shared workflow and action updates through one human-reviewed PR",
+      "matchPackageNames": [
+        "streamarr/streamarr-workflows"
+      ],
+      "groupName": "shared workflows",
+      "automerge": false
+    }
+  ],
+  "prConcurrentLimit": 10
+}
