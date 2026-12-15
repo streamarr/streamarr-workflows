@@ -23,6 +23,16 @@
   "separateMinorPatch": true,
   "packageRules": [
     {
+      "description": "Compare annotated pom.xml version properties as Maven versions: an annotation without versioning= leaves an empty versioning that falls back to semver-coerced, which misses releases such as 2.13.4.2",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDatasources": [
+        "maven"
+      ],
+      "versioning": "maven"
+    },
+    {
       "description": "Group patch updates and automerge when CI passes; separateMinorPatch gives them the patch- branch",
       "matchUpdateTypes": [
         "patch"

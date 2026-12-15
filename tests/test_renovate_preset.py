@@ -78,6 +78,21 @@ class RenovatePresetTests(unittest.TestCase):
              'customManagers:mavenPropertyVersions'},
             set(preset()['extends']))
 
+    # An annotation without versioning= leaves the dependency an empty versioning, which Renovate
+    # does not replace with the Maven datasource's default.
+    def test_shouldCompareAnnotatedMavenPropertiesAsMavenVersionsWhenTheAnnotationNamesNone(self):
+        annotated = Update('com.fasterxml.jackson.core:jackson-databind', manager='regex',
+                           datasource='maven')
+        rules = preset()['packageRules']
+
+        for update_type in UPDATE_TYPES:
+            with self.subTest(update_type=update_type):
+                self.assertEqual(policy(rules, annotated.of_type(update_type))['versioning'],
+                                 'maven')
+        for other in [LIBRARY, SHARED_WORKFLOWS, replace(annotated, datasource='docker')]:
+            with self.subTest(other=other):
+                self.assertNotIn('versioning', policy(rules, other))
+
     def test_shouldLabelUpdatesAndRaiseSecurityFixesAtAnyTimeWhenDependenciesMove(self):
         config = preset()
 

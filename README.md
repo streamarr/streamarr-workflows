@@ -185,6 +185,9 @@ its artifact so that Renovate can track it:
 <protobuf-java.version>4.36.1</protobuf-java.version>
 ```
 
+The preset compares these properties as Maven versions, so releases such as `2.13.4.2` and
+`8.0.2.Final` count as updates.
+
 Keep rules that only one repository needs in that repository's `renovate.json`. Renovate applies
 them after the preset's rules, so they take precedence. Renovate reads the preset from `main`, so
 a merged change reaches every repository on its next run. This repository extends the preset too
