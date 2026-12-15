@@ -1,6 +1,8 @@
+from collections import defaultdict
 from fnmatch import fnmatchcase
 import json
 from pathlib import Path
+import re
 import unittest
 
 
@@ -34,6 +36,17 @@ def policy(rules, package, update_type):
     return combined
 
 
+# Renovate names a group's branch after its slug and, when it separates minor from patch updates,
+# prefixes only the patch updates; an update outside any group gets a branch of its own.
+def branch(config, package, update_type):
+    group = policy(config['packageRules'], package, update_type).get('groupName')
+    if group is None:
+        return f'{package}-{update_type}'
+    slug = re.sub(r'\s+', '-', group.strip()).lower()
+    prefix = 'patch-' if update_type == 'patch' and config.get('separateMinorPatch') else ''
+    return prefix + slug
+
+
 class RenovatePresetTests(unittest.TestCase):
     def test_shouldTrackEveryManagerAndAnnotatedMavenPropertyWhenARepositoryExtendsThePreset(self):
         self.assertNotIn('enabledManagers', preset())
@@ -54,13 +67,39 @@ class RenovatePresetTests(unittest.TestCase):
     def test_shouldAutomergeGroupedPatchAndDigestUpdatesWhenTheirChecksPass(self):
         for update_type in ['patch', 'digest']:
             with self.subTest(update_type=update_type):
-                self.assertEqual(policy(preset()['packageRules'], LIBRARY, update_type),
-                                 {'groupName': 'patch dependencies', 'automerge': True})
+                adopted = policy(preset()['packageRules'], LIBRARY, update_type)
+
+                self.assertIn('groupName', adopted)
+                self.assertIs(adopted['automerge'], True)
 
     def test_shouldProposeAPatchUpdateOfItsOwnWhenAMinorUpdateIsAlsoAvailable(self):
-        self.assertIs(preset()['separateMinorPatch'], True)
-        self.assertEqual(policy(preset()['packageRules'], LIBRARY, 'minor'),
-                         {'groupName': 'minor dependencies'})
+        config = preset()
+
+        self.assertIs(config['separateMinorPatch'], True)
+        self.assertNotEqual(branch(config, LIBRARY, 'patch'), branch(config, LIBRARY, 'minor'))
+        self.assertIsNot(policy(config['packageRules'], LIBRARY, 'minor').get('automerge'), True)
+
+    def test_shouldNameEachPullRequestAfterTheUpdatesItCarriesWhenUpdatesAreGrouped(self):
+        config = preset()
+
+        self.assertEqual(
+            {update_type: branch(config, LIBRARY, update_type)
+             for update_type in ['patch', 'minor', 'digest']},
+            {'patch': 'patch-dependencies', 'minor': 'dependencies', 'digest': 'digests'})
+        self.assertEqual(branch(config, SHARED_WORKFLOWS, 'digest'), 'shared-workflows')
+
+    def test_shouldKeepAutomergedAndReviewedUpdatesOnSeparateBranchesWhenTheyArriveTogether(self):
+        config = preset()
+        automerge_by_branch = defaultdict(set)
+        for package in [LIBRARY, SHARED_WORKFLOWS]:
+            for update_type in ['digest', 'patch', 'minor', 'major']:
+                adopted = policy(config['packageRules'], package, update_type)
+                automerge_by_branch[branch(config, package, update_type)].add(
+                    adopted.get('automerge', False))
+
+        for name, automerge in automerge_by_branch.items():
+            with self.subTest(branch=name):
+                self.assertEqual(len(automerge), 1, automerge)
 
     def test_shouldKeepSharedWorkflowUpdatesForHumanReviewWhenMainMoves(self):
         for update_type in ['digest', 'patch', 'minor', 'major']:

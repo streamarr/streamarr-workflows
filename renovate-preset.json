@@ -23,12 +23,11 @@
   "separateMinorPatch": true,
   "packageRules": [
     {
-      "description": "Group patch updates and automerge when CI passes",
+      "description": "Group patch updates and automerge when CI passes; separateMinorPatch gives them the patch- branch",
       "matchUpdateTypes": [
-        "patch",
-        "digest"
+        "patch"
       ],
-      "groupName": "patch dependencies",
+      "groupName": "dependencies",
       "automerge": true
     },
     {
@@ -36,7 +35,15 @@
       "matchUpdateTypes": [
         "minor"
       ],
-      "groupName": "minor dependencies"
+      "groupName": "dependencies"
+    },
+    {
+      "description": "Group digest updates and automerge when CI passes; separateMinorPatch prefixes only patch branches, so digests would otherwise join the minor PR",
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "groupName": "digests",
+      "automerge": true
     },
     {
       "description": "Adopt shared workflow and action updates through one human-reviewed PR",

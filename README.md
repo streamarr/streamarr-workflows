@@ -162,10 +162,17 @@ reference, and both native references. Worker-specific contract metadata remains
 ```
 
 Renovate tracks every package manager, pins GitHub Actions to commit digests and runs early on
-Monday mornings. Security updates arrive at any time. Patch and digest updates share one PR,
-which automerges when the repository's required checks pass. Minor updates share another PR,
-and a patch release gets its own update even when a newer minor release exists. Updates to this
-repository's workflows and actions share a third PR, which a person merges.
+Monday mornings. Security updates arrive at any time. Each kind of update shares one PR:
+
+| Updates | Branch | Merged |
+| --- | --- | --- |
+| Patch releases | `renovate/patch-dependencies` | Automatically, once the repository's required checks pass |
+| Digest changes | `renovate/digests` | Automatically, once the repository's required checks pass |
+| Minor releases | `renovate/dependencies` | By a person |
+| This repository's workflows and actions | `renovate/shared-workflows` | By a person |
+
+A patch release gets its own update even when a newer minor release exists. Each major release
+gets a PR of its own.
 
 Annotate a `pom.xml` version property that no dependency in the file references, such as an
 override of a version that the parent POM manages, or a property that a profile declares. Name
