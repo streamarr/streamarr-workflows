@@ -171,8 +171,10 @@ Monday mornings. Security updates arrive at any time. Each kind of update shares
 | Minor releases | `renovate/dependencies` | By a person |
 | This repository's workflows and actions | `renovate/shared-workflows` | By a person |
 
-A patch release gets its own update even when a newer minor release exists. Each major release
-gets a PR of its own.
+A patch release gets its own update even when a newer minor release exists. Major updates join
+none of these groups. Renovate proposes the newest major release of a dependency in its own PR,
+unless `config:recommended` groups packages that must move together, such as GitHub's artifact
+upload and download actions.
 
 Annotate a `pom.xml` version property that no dependency in the file references, such as an
 override of a version that the parent POM manages, or a property that a profile declares. Name
