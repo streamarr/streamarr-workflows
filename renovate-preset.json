@@ -33,6 +33,27 @@
       "versioning": "maven"
     },
     {
+      "description": "Look up Maven packages on Google's mirror of Maven Central: Maven Central rate-limits the shared IPs of Mend's hosted Renovate, and the Maven manager adds Maven Central to every dependency, so only replacing the registries keeps lookups off it",
+      "matchDatasources": [
+        "maven"
+      ],
+      "registryUrls": [
+        "https://maven-central.storage-download.googleapis.com/maven2/"
+      ]
+    },
+    {
+      "description": "Look up the Java SDKs that the Buf Schema Registry generates on Buf, the only registry that serves them; the rule above would otherwise send them to the mirror",
+      "matchDatasources": [
+        "maven"
+      ],
+      "matchPackageNames": [
+        "build.buf.gen:**"
+      ],
+      "registryUrls": [
+        "https://buf.build/gen/maven"
+      ]
+    },
+    {
       "description": "Group patch updates and automerge when CI passes; separateMinorPatch gives them the patch- branch",
       "matchUpdateTypes": [
         "patch"

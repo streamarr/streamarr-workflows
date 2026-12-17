@@ -188,6 +188,13 @@ its artifact so that Renovate can track it:
 The preset compares these properties as Maven versions, so releases such as `2.13.4.2` and
 `8.0.2.Final` count as updates.
 
+Renovate looks up Maven packages on Google's mirror of Maven Central, not on Maven Central itself.
+Maven Central rate-limits the shared IP addresses that Mend's hosted Renovate runs from, and its
+`429 Too Many Requests` responses fail lookups. The mirror can trail Maven Central by some hours.
+Java SDKs that the Buf Schema Registry generates, in the `build.buf.gen` group, are looked up on
+Buf. The preset replaces the repositories that Renovate reads from `pom.xml`, so a repository
+that resolves other packages from another Maven repository names it in its own rule.
+
 Keep rules that only one repository needs in that repository's `renovate.json`. Renovate applies
 them after the preset's rules, so they take precedence. Renovate reads the preset from `main`, so
 a merged change reaches every repository on its next run. This repository extends the preset too
