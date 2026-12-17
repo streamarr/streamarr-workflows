@@ -26,6 +26,8 @@ LIBRARY = Update('org.example:library', manager='maven', datasource='maven')
 SHARED_WORKFLOWS = Update('streamarr/streamarr-workflows', manager='github-actions',
                           datasource='github-digest')
 UPDATE_TYPES = ['digest', 'patch', 'minor', 'major']
+MAVEN_CENTRAL_MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+BUF_MAVEN_REPOSITORY = 'https://buf.build/gen/maven'
 
 
 def read(name):
@@ -92,6 +94,38 @@ class RenovatePresetTests(unittest.TestCase):
         for other in [LIBRARY, SHARED_WORKFLOWS, replace(annotated, datasource='docker')]:
             with self.subTest(other=other):
                 self.assertNotIn('versioning', policy(rules, other))
+
+    # Maven Central rate-limits the shared IPs that Mend's hosted Renovate runs from. Renovate's
+    # Maven manager adds Maven Central to every dependency, and the Maven datasource merges the
+    # results of every registry, so only a rule that replaces the registries keeps lookups off it.
+    def test_shouldLookUpMavenPackagesOnGooglesMirrorWhenMavenCentralRateLimitsSharedRunners(self):
+        rules = preset()['packageRules']
+        annotated = Update('com.fasterxml.jackson.core:jackson-databind', manager='regex',
+                           datasource='maven')
+        wrapper = Update('org.apache.maven:apache-maven', manager='maven-wrapper',
+                         datasource='maven')
+
+        for dependency in [LIBRARY, annotated, wrapper]:
+            for update_type in UPDATE_TYPES:
+                with self.subTest(dependency=dependency.package, update_type=update_type):
+                    self.assertEqual(
+                        policy(rules, dependency.of_type(update_type))['registryUrls'],
+                        [MAVEN_CENTRAL_MIRROR])
+        for other in [SHARED_WORKFLOWS, Update('postgres', manager='docker-compose',
+                                               datasource='docker')]:
+            with self.subTest(other=other):
+                self.assertNotIn('registryUrls', policy(rules, other))
+
+    # Only the Buf Schema Registry serves the Java SDKs it generates, under the build.buf.gen group.
+    def test_shouldLookUpBufGeneratedSdksOnBufWhenOtherMavenPackagesUseTheMirror(self):
+        sdk = Update('build.buf.gen:streamarr-org_transcode_grpc_java', manager='maven',
+                     datasource='maven')
+
+        for update_type in UPDATE_TYPES:
+            with self.subTest(update_type=update_type):
+                self.assertEqual(
+                    policy(preset()['packageRules'], sdk.of_type(update_type))['registryUrls'],
+                    [BUF_MAVEN_REPOSITORY])
 
     def test_shouldLabelUpdatesAndRaiseSecurityFixesAtAnyTimeWhenDependenciesMove(self):
         config = preset()
