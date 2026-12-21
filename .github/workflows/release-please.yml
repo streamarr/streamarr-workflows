@@ -2,6 +2,12 @@ name: Release Please
 
 on:
   workflow_call:
+    inputs:
+      project-type:
+        description: Release Please strategy (maven or node).
+        required: false
+        type: string
+        default: maven
     secrets:
       app-client-id:
         required: true
@@ -13,10 +19,11 @@ permissions:
 
 jobs:
   release:
-    name: Maintain Maven releases
+    name: Maintain releases
     runs-on: ubuntu-latest
     steps:
       - uses: $/.github/actions/release-please
         with:
+          project-type: ${{ inputs.project-type }}
           app-client-id: ${{ secrets.app-client-id }}
           app-private-key: ${{ secrets.app-private-key }}

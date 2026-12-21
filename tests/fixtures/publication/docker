@@ -7,7 +7,10 @@ import sys
 path = Path(os.environ['FAKE_REGISTRY'])
 state = json.loads(path.read_text())
 args = sys.argv[1:]
-if args[:3] == ['buildx', 'imagetools', 'create']:
+if args[:4] == ['buildx', 'imagetools', 'create', '--dry-run']:
+    manifests = [item for source in args[4:] for item in state['images'][source]]
+    print(json.dumps({'manifests': manifests}))
+elif args[:3] == ['buildx', 'imagetools', 'create']:
     tag_index = args.index('--tag')
     tag = args[tag_index + 1]
     manifests = []

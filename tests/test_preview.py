@@ -1,0 +1,172 @@
+import tempfile
+import unittest
+
+from preview_fixture import PreviewFixture, SERVER, WEB, comment
+
+
+def closed(*, repository=WEB):
+    return {'action': 'closed', 'repository': {'full_name': repository},
+            'number': 42, 'pull_request': {'number': 42, 'state': 'closed'}}
+
+
+class PreviewWorkflowTests(unittest.TestCase):
+    def preview(self, *, repository=WEB):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return PreviewFixture(directory.name, repository=repository)
+
+    def test_shouldRemoveOnlyMatchingPreviewWhenPullRequestCloses(self):
+        for repository in [SERVER, WEB]:
+            with self.subTest(repository=repository):
+                preview = self.preview(repository=repository)
+                keep = {f'index.docker.io/{repo}:{tag}': 'linux/amd64'
+                        for repo in [SERVER, WEB] for tag in ['latest', '1.2.3', 'pr-43', 'pr-42']}
+                deleted = f'index.docker.io/{repository}:pr-42'
+                preview.state(tags=keep)
+                del keep[deleted]
+
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request',
+                                     event=closed(repository=repository))
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(preview.state()['tags'], keep)
+                self.assertNotIn('fixture-bearer', result.stdout + result.stderr)
+                self.assertNotIn('fixture-password', result.stdout + result.stderr)
+
+    def test_shouldLeaveServicesUntouchedWhenPreviewRequestIsUnauthorized(self):
+        for event in [comment(association='CONTRIBUTOR'), comment(association='NONE'),
+                      comment(body='/DEPLOY-PREVIEW'), comment(body='/deploy-preview\n'),
+                      comment(body='/deploy-preview extra'), comment() | {'action': 'edited'},
+                      comment() | {'issue': {'number': 42}}, comment(repository=SERVER),
+                      comment() | {'issue': {'pull_request': {}, 'number': '../latest'}},
+                      comment() | {'issue': {'pull_request': {}, 'number': 0}},
+                      comment() | {'comment': comment()['comment'] | {'id': -1}}]:
+            with self.subTest(event=event):
+                preview = self.preview()
+                preview.archive()
+                before = preview.state()
+                result = preview.run(event=event)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(preview.state(), before)
+                self.assertFalse((preview.root / 'authenticated').exists())
+
+    def test_shouldRejectBuildWhenEventOrCallerIsOutsidePreviewContract(self):
+        for repository, event in [(WEB, 'push'), ('fork/streamarr-web', 'issue_comment'),
+                                  ('streamarr/unrelated', 'issue_comment')]:
+            with self.subTest(repository=repository, event=event):
+                preview = self.preview(repository=repository)
+                preview.archive()
+                before = preview.state()
+                result = preview.run(event_name=event, event=comment(repository=repository))
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(preview.state(), before)
+                self.assertFalse((preview.root / 'authenticated').exists())
+
+    def test_shouldLeaveTagDeletedWhenPullRequestClosesDuringBuild(self):
+        preview = self.preview()
+        preview.archive()
+        preview.state(pulls={f'repos/{WEB}/pulls/42': 'closed'})
+
+        result = preview.run(event=comment())
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(preview.state()['tags'], {})
+        self.assertEqual(preview.state()['comments'], {})
+        self.assertFalse((preview.root / 'authenticated').exists())
+
+    def test_shouldWithholdLoginWhenArchiveCannotSupplyCurrentLinuxAmd64Image(self):
+        for image in [None, {'platform': 'linux/arm64'}, {'platform': 'windows/amd64'},
+                      {'tag': f'index.docker.io/{SERVER}:build-123-2-x86_64'},
+                      {'tag': f'index.docker.io/{WEB}:build-123-1-x86_64'},
+                      {'tag': f'index.docker.io/{WEB}:latest'}]:
+            with self.subTest(image=image):
+                preview = self.preview()
+                if image:
+                    preview.archive(**image)
+                result = preview.run(event=comment())
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((preview.root / 'authenticated').exists())
+                self.assertEqual(preview.state()['tags'], {})
+                self.assertEqual(preview.state()['comments'], {})
+
+    def test_shouldWithholdPullInstructionsWhenPushFails(self):
+        preview = self.preview()
+        preview.archive()
+        preview.state(push_failure=True)
+
+        result = preview.run(event=comment())
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Registry unavailable', result.stderr)
+        self.assertEqual(preview.state()['comments'], {})
+        self.assertEqual(preview.state()['tags'], {})
+
+    def test_shouldSkipRegistryAuthenticationWhenEventIsNotCallerPullRequestClose(self):
+        for name, repo, event in [
+            ('push', WEB, closed()), ('pull_request', WEB, closed() | {'action': 'opened'}),
+            ('pull_request', WEB, closed(repository=SERVER)),
+            ('pull_request', 'fork/streamarr-web', closed(repository='fork/streamarr-web')),
+            ('pull_request', WEB, closed() | {'number': 0, 'pull_request': {'number': 0, 'state': 'closed'}}),
+            ('pull_request', WEB, closed() | {'number': 43}),
+            ('pull_request', WEB, closed() | {'pull_request': {'number': 42, 'state': 'open'}}),
+        ]:
+            with self.subTest(name=name, repo=repo, event=event):
+                preview = self.preview(repository=repo)
+                before = preview.state(tags={f'index.docker.io/{repo}:pr-42': 'linux/amd64'})
+
+                result = preview.run(workflow='preview-cleanup', event_name=name, event=event)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(preview.state(), before)
+
+    def test_shouldSucceedWhenPreviewHasAlreadyBeenDeleted(self):
+        preview = self.preview()
+
+        result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(preview.state()['tags'], {})
+
+    def test_shouldStopBeforeDeletionWhenHubReturnsNoAccessToken(self):
+        preview = self.preview()
+        tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+        preview.state(tags=tags, token='')
+
+        result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('delete_attempted', preview.state())
+        self.assertEqual(preview.state()['tags'], tags)
+
+    def test_shouldFailCleanupWhenHubRefusesDeletion(self):
+        for error in [401, 403, 429, 500]:
+            with self.subTest(status=error):
+                preview = self.preview()
+                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+                preview.state(tags=tags, delete_error=error)
+
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'HTTP {error}', result.stderr)
+                self.assertEqual(preview.state()['tags'], tags)
+
+    def test_shouldPublishOnlyCallerPreviewWhenTrustedCommentRequestsIt(self):
+        for repository in [SERVER, WEB]:
+            for association in ['OWNER', 'MEMBER', 'COLLABORATOR']:
+                with self.subTest(repository=repository, association=association):
+                    preview = self.preview(repository=repository)
+                    preview.archive()
+                    event = comment(repository=repository, association=association)
+                    result = preview.run(event=event)
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    state = preview.state()
+                    self.assertEqual(state['tags'], {f'index.docker.io/{repository}:pr-42': 'linux/amd64'})
+                    self.assertEqual(state['reactions'], {
+                        f'repos/{repository}/issues/comments/84/reactions': 'content=rocket'})
+                    self.assertEqual(state['comments'], {f'repos/{repository}/issues/42/comments':
+                        f'body=Preview image published:\n\n```\ndocker pull {repository}:pr-42\n```'})

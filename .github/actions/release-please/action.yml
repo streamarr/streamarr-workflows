@@ -1,6 +1,10 @@
-name: Maintain Maven releases
+name: Maintain releases
 description: Publish merged releases before preparing the next release pull request.
 inputs:
+  project-type:
+    description: Release Please strategy (maven or node).
+    required: false
+    default: maven
   app-client-id:
     description: Release GitHub App client ID.
     required: true
@@ -19,9 +23,10 @@ runs:
         permission-contents: write
         permission-pull-requests: write
         permission-issues: write
-    - name: Verify repository auto-merge
+    - name: Check project type and Maven auto-merge
       shell: bash
       env:
+        PROJECT_TYPE: ${{ inputs.project-type }}
         GH_TOKEN: ${{ steps.bot.outputs.token }}
       run: bash "$GITHUB_ACTION_PATH/release-please.sh" auto-merge
     - name: Adopt releases that an earlier run created
@@ -53,4 +58,5 @@ runs:
       env:
         GH_TOKEN: ${{ steps.bot.outputs.token }}
         RELEASE_PR: ${{ steps.release_pr.outputs.pr }}
+        PROJECT_TYPE: ${{ inputs.project-type }}
       run: bash "$GITHUB_ACTION_PATH/release-please.sh" snapshot

@@ -80,7 +80,18 @@ adopt_created_release() {
   echo "::notice::Release PR #${number} already has release ${tag}, so it is now marked tagged"
 }
 
-case "${1:?Supply the release preparation step}" in
+step="${1:?Supply the release preparation step}"
+case "${PROJECT_TYPE-maven}" in
+  maven) ;;
+  node)
+    if [[ "$step" == auto-merge || "$step" == snapshot ]]; then
+      exit 0
+    fi
+    ;;
+  *) echo "::error::Expected project-type maven or node" >&2; exit 1 ;;
+esac
+
+case "$step" in
   auto-merge)
     auto_merge="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.allow_auto_merge')"
     case "${auto_merge}" in

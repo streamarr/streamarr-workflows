@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import subprocess
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +29,8 @@ class ReleaseFixture:
         self.git('tag', 'v1.2.3')
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
         self.revision = self.git('rev-parse', 'HEAD')
+        self.environment.update(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_SHA=self.revision,
+                                GITHUB_REF='refs/heads/main')
         self.state(allow_auto_merge=True, pulls=[], releases=[self.published_release()],
                    tags={'v1.2.3': {'type': 'commit', 'sha': self.revision}}, tag_objects={},
                    head={'sha': self.revision})
@@ -43,7 +47,8 @@ class ReleaseFixture:
         return state
 
     def published_release(self):
-        return {'tag_name': 'v1.2.3', 'target_commitish': self.revision, 'draft': False}
+        return {'tag_name': 'v1.2.3', 'target_commitish': self.revision,
+                'draft': False, 'prerelease': False}
 
     def version(self, value):
         (self.root / 'maven-version').write_text(value)
@@ -53,9 +58,25 @@ class ReleaseFixture:
             ['git', '-c', 'commit.gpgsign=false', *arguments], cwd=self.root,
             env=self.environment, text=True).strip()
 
-    def run(self, action, *arguments):
-        return subprocess.run(['bash', str(ROOT / '.github/actions' / action / (action + '.sh')),
-                               *arguments], cwd=self.root, env=self.environment,
+    def run(self, action, *arguments, project_type=None):
+        # Follow the project-type binding through workflow_call and the bundled action.
+        workflow = yaml.load((ROOT / '.github/workflows' / (action + '.yml')).read_text(),
+                             Loader=yaml.BaseLoader)
+        project = workflow['on']['workflow_call']['inputs']['project-type']
+        job, = workflow['jobs'].values()
+        directory = ROOT / '.github/actions' / action
+        call, = [step for step in job['steps'] if step.get('uses') == '$/.github/actions/' + action]
+        supplied = project['default'] if project_type is None else project_type
+        metadata = yaml.load((directory / 'action.yml').read_text(), Loader=yaml.BaseLoader)
+        default = metadata['inputs']['project-type']['default']
+        forwarded = call['with'].get('project-type', default).replace('${{ inputs.project-type }}', supplied)
+        command, = [step for step in metadata['runs']['steps'] if 'run' in step and
+                    (not arguments or step['run'].endswith(' ' + arguments[0]))]
+        env = dict(self.environment, GITHUB_ACTION_PATH=str(directory))
+        env.pop('PROJECT_TYPE', None)
+        if 'PROJECT_TYPE' in command['env']:
+            env['PROJECT_TYPE'] = command['env']['PROJECT_TYPE'].replace('${{ inputs.project-type }}', forwarded)
+        return subprocess.run(['bash', '-eo', 'pipefail', '-c', command['run']], cwd=self.root, env=env,
                               capture_output=True, text=True, timeout=10)
 
     def outputs(self):

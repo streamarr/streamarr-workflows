@@ -31,6 +31,30 @@ class ReleasePleaseTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.release = ReleaseFixture(directory.name)
 
+    def test_shouldAllowNodeReleasesWhenRepositoryAutoMergeIsDisabled(self):
+        self.release.state(allow_auto_merge=False)
+
+        result = self.release.run('release-please', 'auto-merge', project_type='node')
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_shouldLeaveNodePrForHumanMergeWhenSnapshotLabelIsPresent(self):
+        self.release.environment.update(RELEASE_PR=json.dumps({
+            'number': 43, 'title': 'chore(main): release 1.2.4', 'labels': ['autorelease: snapshot']}))
+
+        result = self.release.run('release-please', 'snapshot', project_type='node')
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('autoMerge', self.release.state())
+        self.assertNotIn('merged', self.release.state())
+
+    def test_shouldRefuseUnknownProjectWhenPreparingReleases(self):
+
+        result = self.release.run('release-please', 'auto-merge', project_type='noed')
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('project-type', result.stderr)
+
     def test_shouldRequireRepositoryAutoMergeWhenPreparingReleaseAutomation(self):
         for enabled, expected in [(True, 0), (False, 1), (None, 1)]:
             with self.subTest(enabled=enabled):

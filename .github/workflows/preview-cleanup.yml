@@ -1,0 +1,51 @@
+name: Clean up preview image
+
+on:
+  workflow_call:
+    secrets:
+      dockerhub-username:
+        required: true
+      dockerhub-token:
+        required: true
+
+permissions: {}
+
+jobs:
+  delete_preview_tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: preview-${{ github.event.pull_request.number }}
+      queue: max
+    steps:
+      - name: Require a closed pull request from the caller
+        shell: bash
+        run: |
+          jq -e '
+            env.GITHUB_EVENT_NAME == "pull_request" and .action == "closed" and
+            .repository.full_name == env.GITHUB_REPOSITORY and
+            (.repository.full_name | IN("streamarr/streamarr-server", "streamarr/streamarr-web")) and
+            .pull_request.state == "closed" and .pull_request.number == .number and
+            (.number | type == "number" and . > 0 and . == floor)
+          ' "$GITHUB_EVENT_PATH" >/dev/null || { echo 'Invalid preview cleanup event' >&2; exit 1; }
+
+      - name: Delete preview tag
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.dockerhub-username }}
+          DOCKERHUB_TOKEN: ${{ secrets.dockerhub-token }}
+        shell: bash
+        run: |
+          number=$(jq -er '.pull_request.number' "$GITHUB_EVENT_PATH")
+          token=$(jq -n '{identifier: env.DOCKERHUB_USERNAME, secret: env.DOCKERHUB_TOKEN}' |
+            curl --fail --silent --show-error --header 'Content-Type: application/json' \
+              --data-binary @- https://hub.docker.com/v2/auth/token |
+            jq -er '.access_token | strings | select(length > 0)')
+          url="https://hub.docker.com/v2/repositories/$GITHUB_REPOSITORY/tags/pr-$number"
+          status=$(printf 'Authorization: Bearer %s\n' "$token" |
+            curl --silent --show-error --request DELETE --header @- \
+              --output /dev/null --write-out '%{http_code}' "$url")
+          case "$status" in
+            204) echo "Deleted pr-$number" ;;
+            404) echo "Tag pr-$number is already absent" ;;
+            *) echo "::error::Deleting pr-$number failed (HTTP $status)" >&2; exit 1 ;;
+          esac

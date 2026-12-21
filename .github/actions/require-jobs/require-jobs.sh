@@ -7,7 +7,8 @@ fail() {
 }
 
 lists() {
-  grep --quiet --line-regexp --fixed-strings -- "$2" <<<"$1"
+  local jobs="$1" name="$2"
+  grep --quiet --line-regexp --fixed-strings -- "$name" <<<"$jobs"
 }
 
 results="$(jq --raw-output '
