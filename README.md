@@ -15,6 +15,7 @@ merge.
 | `release-please.yml` | Release App client ID and PEM private key, optional `project-type` | Processes merged releases, maintains release PRs and queues Maven snapshot-version PR auto-merge |
 | `validate-release.yml` | Optional `project-type`, published `vX.Y.Z` tag for a manual retry | Validated stable `version` and source `revision` |
 | `publish-image.yml` | Image repository, version, source revision, publication kind, and native receipt artifact pattern | Immutable `image` output and publication receipts |
+| `authorize-preview.yml` | PR comment event, `pull-requests: read` | Authorized same-repository PR head as `revision` |
 | `publish-preview.yml` | Trusted PR comment event, verified `preview-image` artifact and Docker Hub secrets | One Linux amd64 `pr-<number>` image, rocket reaction and pull instructions |
 | `preview-cleanup.yml` | Closed PR event and Docker Hub secrets | Deletes just that PR's preview tag |
 
@@ -48,6 +49,12 @@ to **both** release workflows. Keep the native Release Please manifest and
 `chore(main): release X.Y.Z` so reruns can adopt an existing draft. The release App
 still prepares the draft. A maintainer edits and publishes it. Node skips the Maven
 auto-merge requirement and never queues snapshot PRs.
+
+For a repository with a long untagged history, set the top-level `bootstrap-sha`
+in `release-please-config.json` to the full commit on `main` immediately before
+adoption. Release Please then starts the first changelog after that commit.
+Keep that boundary fixed as new commits land. Once a release exists, its tag
+provides the next changelog boundary.
 
 In a serialized workflow for pushes to `main` and manual reruns, use this job.
 Replace each `<sha>` below with the same reviewed 40-character commit.
@@ -88,56 +95,133 @@ jobs:
       tag: ${{ inputs.tag || '' }}
 ```
 
-Have both native builds depend on `validate`, check out `needs.validate.outputs.revision`
-and build with `needs.validate.outputs.version`. Use those same outputs in the publisher.
-For a push to `main`, derive the snapshot input with
-`jq -er '.version + "-SNAPSHOT"' package.json` without changing the package.
+Have both native release builds depend on `validate`, check out `needs.validate.outputs.revision`
+and build with the exact `needs.validate.outputs.version`. Use those same outputs in the publisher.
+
+For a push to `main`, the Node caller computes its development version without changing
+`package.json` or opening a snapshot PR. Web uses `0.1.0-SNAPSHOT` while its manifest
+records `0.0.0`. After recording `X.Y.Z`, it uses the next patch, `X.Y.(Z+1)-SNAPSHOT`.
+For example, `0.1.0` advances the development version to `0.1.1-SNAPSHOT`. Pass the
+same development version to the native builds and `publish-image.yml` with
+`publication-kind: snapshot`. A stable release of `v0.1.0` still publishes `0.1.0`.
 
 ### Migrate server and web previews
 
-Keep `issue_comment` with `types: [created]` in the application's default branch. Keep
-the build job's PR check, exact `/deploy-preview` command and `OWNER`, `MEMBER` or
-`COLLABORATOR` author gate. Check out `refs/pull/${{ github.event.issue.number }}/head`
-with only `contents: read` and `persist-credentials: false`. Run the application's
-own Linux amd64 build and verification there, without Docker Hub credentials.
-After Pack or the web image tests succeed, save the verified image under the following
-name. Retag locally first if necessary.
+Put this adapter on the application's default branch. Replace `<sha>` with the same
+reviewed workflows commit in all three calls. The initial Actions filter compares
+strings case-insensitively. Before any PR code runs, `authorize-preview.yml` checks
+the literal, case-sensitive `/deploy-preview` comment, its author association and
+the commenter's current write, maintain or admin permission. Only an open PR from a
+branch of the calling repository can yield a `revision`. The gate takes no inputs or
+secrets. Never fall back to a branch or the default checkout when its output is empty.
+
+This example uses the server's Pack build. For web, replace the checkout through the
+Pack step with the web steps below.
 
 ```yaml
-- name: Archive verified image
-  run: |
-    image="index.docker.io/$GITHUB_REPOSITORY:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-x86_64"
-    docker image save --output "$RUNNER_TEMP/preview-image.tar" "$image"
-- uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  authorize_preview:
+    if: >-
+      github.event.issue.pull_request
+      && github.event.comment.body == '/deploy-preview'
+      && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    permissions:
+      pull-requests: read
+    uses: streamarr/streamarr-workflows/.github/workflows/authorize-preview.yml@<sha> # main
+
+  build_preview:
+    needs: authorize_preview
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    env:
+      REVISION: ${{ needs.authorize_preview.outputs.revision }}
+      BUILD_IMAGE: index.docker.io/${{ github.repository }}:build-${{ github.run_id }}-${{ github.run_attempt }}-x86_64
+    steps:
+      - name: Require a full commit before checkout
+        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.authorize_preview.outputs.revision }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$REVISION"
+      - uses: $/.github/actions/pack-build
+        with:
+          image-version: ${{ env.REVISION }}
+      - name: Archive the verified image
+        run: |
+          format='{{.Os}}/{{.Architecture}}:{{index .Config.Labels "org.opencontainers.image.revision"}}'
+          test "$(docker image inspect --format "$format" "$BUILD_IMAGE")" = "linux/amd64:$REVISION"
+          docker image save --output "$RUNNER_TEMP/preview-image.tar" "$BUILD_IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-image
+          path: ${{ runner.temp }}/preview-image.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish_preview:
+    needs: build_preview
+    permissions:
+      pull-requests: write
+    uses: streamarr/streamarr-workflows/.github/workflows/publish-preview.yml@<sha> # main
+    secrets:
+      dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+      dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+```
+
+For web, use a separate trusted checkout of the default-branch workflow revision.
+Keep the application's Caddy, browser and pinned server checks in that action.
+
+```yaml
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
   with:
-    name: preview-image
-    path: ${{ runner.temp }}/preview-image.tar
-    if-no-files-found: error
-    compression-level: 0
-    retention-days: 1
+    ref: ${{ github.sha }}
+    path: trusted
+    sparse-checkout: .github/actions/check-image
+    persist-credentials: false
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+  with:
+    ref: ${{ needs.authorize_preview.outputs.revision }}
+    path: web
+    persist-credentials: false
+- run: test "$(git -C web rev-parse HEAD)" = "$REVISION"
+- uses: ./trusted/.github/actions/check-image
+  with:
+    directory: web
+    image: ${{ env.BUILD_IMAGE }}
+    version: pr-${{ github.event.issue.number }}
 ```
 
-Replace the entire publishing job with this call. The shared job accepts no inputs.
-It checks the event again, requires the PR to remain open and only loads the current
-run's image. It never checks out the PR or starts a container. Rerun the build too
-when retrying a preview, since the local image name includes the attempt.
+**Build isolation.** Use a fresh hosted runner with no publishing secrets. Do not restore
+or save Actions caches anywhere in the preview build, including implicit setup caches.
+Disable Node's `package-manager-cache` and omit Maven caching. Keep trusted main and
+release jobs separate. Audit every nested action. A `$/` action can itself use a
+`./` action from the PR workspace. Load no composite action from the PR checkout.
 
-```yaml
-publish_preview:
-  needs: build_preview
-  permissions:
-    pull-requests: write
-  uses: streamarr/streamarr-workflows/.github/workflows/publish-preview.yml@<sha> # main
-  secrets:
-    dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
-    dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
-```
+The build still runs application code under the default branch's `issue_comment`
+context. Repository writers and the runner remain trusted, including the runner's
+artifact and cache capabilities. The revision label detects stale builds, but cannot
+prove who built the image. Never promote preview artifacts to stable tags.
+
+**Publication.** Stamp the Linux amd64 image's `org.opencontainers.image.revision`
+with the full checked-out SHA. The serialized publisher reauthorizes the request,
+loads this attempt's archive without executing the image, verifies the platform and
+label, then checks permissions and the open PR head again immediately before login.
+It only pushes `pr-<number>`. GitHub and Docker Hub do not share a transaction, so a
+push to the branch after that check needs a fresh command. Retry the whole run since
+the local image name includes the attempt.
 
 Use a separate close workflow. Publication and cleanup share the `preview-<number>`
 concurrency group, so a close can queue behind a running push. Keep that group free
-in the caller. A missing tag succeeds. Other Hub failures fail the job. As with the
-server's original cleanup, this requires a Docker Hub user token with deletion rights
-and a pull request event that receives repository secrets. Fork PRs normally lack them.
+in the caller. A missing tag succeeds. Other Hub failures fail the job. Cleanup needs
+a Docker Hub user token with deletion rights. Skip fork closures in the caller and
+the shared job. Neither needs a checkout.
 
 ```yaml
 on:
@@ -146,6 +230,7 @@ on:
 permissions: {}
 jobs:
   cleanup:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     uses: streamarr/streamarr-workflows/.github/workflows/preview-cleanup.yml@<sha> # main
     secrets:
       dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -270,11 +355,8 @@ The `published-image-<source-revision>` artifact contains `image.json`, the nati
 and Docker's index and metadata. `image.json` records version, source revision, immutable image
 reference, and both native references. Worker-specific contract metadata remains in its OCI label.
 
-For `streamarr/streamarr-web`, use the stable publisher's immutable `image` output
-as `webImage` in the application's `images.json`. The caller records the full validated
-`webRevision`, the pinned `serverRevision` and the tested amd64 server manifest digest
-as `serverManifest`. Keep other platform receipts as artifacts. Preview and snapshot
-tags cannot serve as stable deployment pins.
+The [web application](https://github.com/streamarr/streamarr-web) owns its compatibility
+record. Use the stable publisher's immutable `image` output for deployment pins.
 
 ## Renovate preset
 
@@ -327,13 +409,13 @@ and leaves every update for a person to merge.
 
 ## Validation
 
-Use Python 3.10+, Bash, Git and jq on Linux. PyYAML is the only test dependency from
+Use Python 3.10–3.15, Bash, Git and jq on Linux. PyYAML is the only test dependency from
 PyPI. It lets fixtures execute the Bash steps in the callable preview workflows.
 
 ```sh
 env_dir=$(mktemp -d)
 python3 -m venv "$env_dir"
-"$env_dir/bin/python" -m pip install -r tests/requirements.txt
+"$env_dir/bin/python" -m pip install --only-binary :all: --require-hashes -r tests/requirements.txt
 "$env_dir/bin/python" -m unittest discover -s tests -v
 ```
 

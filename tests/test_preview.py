@@ -1,12 +1,13 @@
 import tempfile
 import unittest
 
-from preview_fixture import PreviewFixture, SERVER, WEB, comment
+from preview_fixture import PreviewFixture, REVISION, SERVER, WEB, comment
 
 
-def closed(*, repository=WEB):
+def closed(*, repository=WEB, origin=None, number=42, state='closed'):
     return {'action': 'closed', 'repository': {'full_name': repository},
-            'number': 42, 'pull_request': {'number': 42, 'state': 'closed'}}
+            'number': number, 'pull_request': {'number': number, 'state': state,
+                'head': {'repo': {'full_name': origin or repository}}}}
 
 
 class PreviewWorkflowTests(unittest.TestCase):
@@ -67,7 +68,7 @@ class PreviewWorkflowTests(unittest.TestCase):
     def test_shouldLeaveTagDeletedWhenPullRequestClosesDuringBuild(self):
         preview = self.preview()
         preview.archive()
-        preview.state(pulls={f'repos/{WEB}/pulls/42': 'closed'})
+        preview.state(pulls={f'repos/{WEB}/pulls/42': preview.pull(state='closed')})
 
         result = preview.run(event=comment())
 
@@ -107,11 +108,11 @@ class PreviewWorkflowTests(unittest.TestCase):
     def test_shouldSkipRegistryAuthenticationWhenEventIsNotCallerPullRequestClose(self):
         for name, repo, event in [
             ('push', WEB, closed()), ('pull_request', WEB, closed() | {'action': 'opened'}),
-            ('pull_request', WEB, closed(repository=SERVER)),
+            ('pull_request', WEB, closed(repository=SERVER, origin=WEB)),
             ('pull_request', 'fork/streamarr-web', closed(repository='fork/streamarr-web')),
-            ('pull_request', WEB, closed() | {'number': 0, 'pull_request': {'number': 0, 'state': 'closed'}}),
+            ('pull_request', WEB, closed(number=0)),
             ('pull_request', WEB, closed() | {'number': 43}),
-            ('pull_request', WEB, closed() | {'pull_request': {'number': 42, 'state': 'open'}}),
+            ('pull_request', WEB, closed(state='open')),
         ]:
             with self.subTest(name=name, repo=repo, event=event):
                 preview = self.preview(repository=repo)
@@ -153,6 +154,139 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f'HTTP {error}', result.stderr)
                 self.assertEqual(preview.state()['tags'], tags)
+
+    def test_shouldRejectPublicationWhenCommenterCannotWrite(self):
+        for permission in ['read', 'triage', 'none', None]:
+            with self.subTest(permission=permission):
+                preview = self.preview()
+                preview.permission(permission)
+                preview.archive()
+                before = preview.state()
+
+                result = preview.run(event=comment())
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(preview.state(), before)
+                self.assertFalse((preview.root / 'authenticated').exists())
+
+    def test_shouldReturnExactHeadWhenWriterAuthorizesSameRepositoryPreview(self):
+        for repository in [WEB, SERVER]:
+            for permission in ['write', 'maintain', 'admin']:
+                with self.subTest(repository=repository, permission=permission):
+                    preview = self.preview(repository=repository)
+                    preview.permission(permission)
+                    before = preview.state()
+
+                    result = preview.run(workflow='authorize-preview', event=comment(repository=repository))
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(preview.outputs, {'revision': REVISION})
+                    self.assertEqual(preview.state(), before)
+
+    def test_shouldWithholdBuildAndPublicationWhenHeadIsNotAnImmutableLocalCommit(self):
+        for repository in [WEB, SERVER]:
+            for change in [{'origin': 'fork/example'}, {'state': 'closed'}, {'revision': ''},
+                           {'revision': 'abc123'}, {'revision': 'A' * 40}, {'revision': None},
+                           {'revision': REVISION + '\n'}]:
+                for workflow in ['authorize-preview', 'publish-preview']:
+                    with self.subTest(repository=repository, change=change, workflow=workflow):
+                        preview = self.preview(repository=repository)
+                        preview.archive()
+                        before = preview.state(pulls={f'repos/{repository}/pulls/42': preview.pull(**change)})
+
+                        result = preview.run(workflow=workflow, event=comment(repository=repository))
+
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(preview.outputs, {})
+                        self.assertEqual(preview.state(), before)
+                        self.assertFalse((preview.root / 'authenticated').exists())
+
+    def test_shouldReturnNoRevisionWhenCommandOrAuthorCannotTriggerABuild(self):
+        for event, permission in [(comment(body='/DEPLOY-PREVIEW'), 'write'),
+                                  (comment(body='/deploy-preview\n'), 'write'),
+                                  (comment(association='CONTRIBUTOR'), 'admin'),
+                                  (comment(association='OWNER'), 'read'),
+                                  (comment(association='COLLABORATOR'), 'triage')]:
+            with self.subTest(event=event, permission=permission):
+                preview = self.preview()
+                preview.permission(permission)
+
+                result = preview.run(workflow='authorize-preview', event=event)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(preview.outputs, {})
+
+    def test_shouldWithholdLoginWhenImageRevisionIsMissingOrStale(self):
+        for repository in [SERVER, WEB]:
+            for revision in [None, 'b' * 40, REVISION + '\n']:
+                with self.subTest(repository=repository, revision=revision):
+                    preview = self.preview(repository=repository)
+                    preview.archive(revision=revision)
+                    current = {f'index.docker.io/{repository}:pr-42': 'newer preview'}
+                    preview.state(tags=current)
+
+                    result = preview.run(event=comment(repository=repository))
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('comment /deploy-preview again', result.stderr)
+                    self.assertFalse((preview.root / 'authenticated').exists())
+                    self.assertEqual(preview.state()['tags'], current)
+                    self.assertEqual(preview.state()['comments'], {})
+
+    def test_shouldPushOnlyPreviewTagWhenMatchingImageCarriesStableTags(self):
+        for repository in [WEB, SERVER]:
+            with self.subTest(repository=repository):
+                preview = self.preview(repository=repository)
+                prefix = f'index.docker.io/{repository}'
+                protected = {f'{prefix}:latest': 'release', f'{prefix}:1.2.3': 'release'}
+                preview.state(tags=protected)
+                preview.archive(revision=REVISION, additional_tags=protected)
+
+                result = preview.run(event=comment(repository=repository))
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(preview.state()['tags'], protected | {f'{prefix}:pr-42': 'linux/amd64'})
+
+    def test_shouldKeepNewerPreviewWhenPullRequestMovesOrClosesDuringLoad(self):
+        for repository in [WEB, SERVER]:
+            for change in [{'revision': 'b' * 40}, {'state': 'closed'}]:
+                with self.subTest(repository=repository, change=change):
+                    preview = self.preview(repository=repository)
+                    preview.archive(revision=REVISION)
+                    current = {f'index.docker.io/{repository}:pr-42': 'newer preview'}
+                    preview.state(tags=current, pull_after_load=preview.pull(**change))
+
+                    result = preview.run(event=comment(repository=repository))
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((preview.root / 'authenticated').exists())
+                    self.assertEqual(preview.state()['tags'], current)
+                    self.assertEqual(preview.state()['comments'], {})
+
+    def test_shouldSkipCleanupWithoutHubSessionWhenForkPullRequestCloses(self):
+        for repository in [SERVER, WEB]:
+            with self.subTest(repository=repository):
+                preview = self.preview(repository=repository)
+                before = preview.state(tags={f'index.docker.io/{repository}:pr-42': 'untouched'})
+
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request',
+                                     event=closed(repository=repository, origin='fork/example'))
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(preview.state(), before)
+
+    def test_shouldRefuseArchiveWhenArtifactContainsASymlink(self):
+        preview = self.preview()
+        preview.archive()
+        target = preview.artifact.rename(preview.root / 'other.tar')
+        preview.artifact.symlink_to(target)
+
+        result = preview.run(event=comment())
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing preview image archive', result.stderr)
+        self.assertFalse((preview.root / 'authenticated').exists())
+        self.assertEqual(preview.state()['tags'], {})
 
     def test_shouldPublishOnlyCallerPreviewWhenTrustedCommentRequestsIt(self):
         for repository in [SERVER, WEB]:

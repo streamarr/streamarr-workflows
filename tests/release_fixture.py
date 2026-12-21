@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ReleaseFixture:
     def __init__(self, directory):
         self.root = Path(directory)
+        self.java_home = None
         self.state_path = self.root / 'github.json'
         self.environment = dict(os.environ, GITHUB_REPOSITORY='streamarr/example',
             GITHUB_OUTPUT=str(self.root / 'outputs'), RELEASE_TAG='v1.2.3',
@@ -35,7 +36,7 @@ class ReleaseFixture:
                    tags={'v1.2.3': {'type': 'commit', 'sha': self.revision}}, tag_objects={},
                    head={'sha': self.revision})
         (self.root / 'mvnw').write_text(
-            '#!/bin/sh\nset -eu\ncase "$*" in *-Dexpression=project.version*) '
+            '#!/bin/sh\nset -eu\ntest "$JAVA_HOME" = zulu-25\ncase "$*" in *-Dexpression=project.version*) '
             'cat maven-version;; *) exit 81;; esac\n')
         (self.root / 'mvnw').chmod(0o755)
         self.version('1.2.3')
@@ -58,6 +59,19 @@ class ReleaseFixture:
             ['git', '-c', 'commit.gpgsign=false', *arguments], cwd=self.root,
             env=self.environment, text=True).strip()
 
+    def setup_java(self, steps, *, project_type):
+        self.java_home = None
+        for step in steps:
+            if not step.get('uses', '').startswith('actions/setup-java@'):
+                continue
+            if 'if' in step:
+                field, operator, value = step['if'].split()
+                assert field == 'inputs.project-type' and operator == '=='
+                if project_type.casefold() != value.strip("'").casefold():
+                    continue
+            options = step['with']
+            self.java_home = options['distribution'] + '-' + options['java-version']
+
     def run(self, action, *arguments, project_type=None):
         # Follow the project-type binding through workflow_call and the bundled action.
         workflow = yaml.load((ROOT / '.github/workflows' / (action + '.yml')).read_text(),
@@ -73,6 +87,8 @@ class ReleaseFixture:
         command, = [step for step in metadata['runs']['steps'] if 'run' in step and
                     (not arguments or step['run'].endswith(' ' + arguments[0]))]
         env = dict(self.environment, GITHUB_ACTION_PATH=str(directory))
+        self.setup_java(job['steps'][:job['steps'].index(call)], project_type=supplied)
+        env['JAVA_HOME'] = self.java_home or ''
         env.pop('PROJECT_TYPE', None)
         if 'PROJECT_TYPE' in command['env']:
             env['PROJECT_TYPE'] = command['env']['PROJECT_TYPE'].replace('${{ inputs.project-type }}', forwarded)

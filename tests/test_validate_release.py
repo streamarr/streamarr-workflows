@@ -76,6 +76,15 @@ class ReleaseValidationTests(unittest.TestCase):
         self.assertIn('project-type', result.stderr)
         self.assertEqual(self.release.outputs(), '')
 
+    def test_shouldPrepareJavaOnlyWhenValidatingMavenReleases(self):
+        (self.release.root / 'package.json').write_text('{"version":"1.2.3"}')
+        for project_type, expected in [(None, 'zulu-25'), ('maven', 'zulu-25'), ('node', None)]:
+            with self.subTest(project_type=project_type):
+                result = self.release.run('validate-release', project_type=project_type)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.release.java_home, expected)
+
     def test_shouldExportVersionAndRevisionWhenPublishedReleaseMatchesMaven(self):
         result = self.release.run('validate-release')
 

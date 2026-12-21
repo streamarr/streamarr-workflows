@@ -12,6 +12,7 @@ permissions: {}
 
 jobs:
   delete_preview_tag:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:

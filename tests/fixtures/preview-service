@@ -17,8 +17,10 @@ def github():
     if args[0] != 'api' or os.environ.get('GH_TOKEN') != 'fixture-github':
         sys.exit('GitHub authentication required')
     path = args[1]
-    if '/pulls/' in path and args[2:] == ['--jq', '.state']:
-        print(state['pulls'][path])
+    if '/pulls/' in path:
+        print(json.dumps(state['pulls'][path]))
+    elif path.endswith('/permission'):
+        print(json.dumps({'permission': state['permissions'][path]}))
     elif path.endswith('/reactions'):
         state['reactions'][path] = args[args.index('-f') + 1]
     elif path.endswith('/comments'):
@@ -38,15 +40,27 @@ def docker():
             for image in json.load(archive.extractfile('manifest.json')):
                 config = json.load(archive.extractfile(image['Config']))
                 for tag in image['RepoTags']:
-                    images[tag] = config['os'] + '/' + config['architecture']
+                    images[tag] = config
+        if 'pull_after_load' in state:
+            path = 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/pulls/42'
+            state['pulls'][path] = state.pop('pull_after_load')
     elif args[:3] == ['image', 'inspect', '--format'] and args[3] == '{{.Os}}/{{.Architecture}}':
-        print(images[args[4]])
+        config = images[args[4]]
+        print(config['os'] + '/' + config['architecture'])
+    elif args[:4] == ['image', 'inspect', '--format', '{{json .Config.Labels}}']:
+        print(json.dumps(images[args[4]]['config']['Labels']))
     elif args[0] == 'tag':
         images[args[2]] = images[args[1]]
     elif args[0] == 'push' and (root / 'authenticated').exists():
         if state.get('push_failure'):
             sys.exit('Registry unavailable')
-        state['tags'][args[1]] = images[args[1]]
+        if '--all-tags' in args or '-a' in args:
+            targets = [tag for tag in images if tag.split(':')[0] == args[-1]]
+        else:
+            targets = [args[1]]
+        for target in targets:
+            config = images[target]
+            state['tags'][target] = config['os'] + '/' + config['architecture']
     else:
         sys.exit('Unsupported Docker command')
 
