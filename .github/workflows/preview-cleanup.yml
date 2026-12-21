@@ -37,16 +37,24 @@ jobs:
         shell: bash
         run: |
           number=$(jq -er '.pull_request.number' "$GITHUB_EVENT_PATH")
-          token=$(jq -n '{identifier: env.DOCKERHUB_USERNAME, secret: env.DOCKERHUB_TOKEN}' |
+          if ! token=$(jq -n '{identifier: env.DOCKERHUB_USERNAME, secret: env.DOCKERHUB_TOKEN}' |
             curl --fail --silent --show-error --header 'Content-Type: application/json' \
               --data-binary @- https://hub.docker.com/v2/auth/token |
-            jq -er '.access_token | strings | select(length > 0)')
+            jq -er '.access_token | strings | select(length > 0)'); then
+            echo "::error::Docker Hub authentication failed. Check the configured user, token and repository access." >&2
+            exit 1
+          fi
           url="https://hub.docker.com/v2/repositories/$GITHUB_REPOSITORY/tags/pr-$number"
           status=$(printf 'Authorization: Bearer %s\n' "$token" |
             curl --silent --show-error --request DELETE --header @- \
               --output /dev/null --write-out '%{http_code}' "$url")
           case "$status" in
             204) echo "Deleted pr-$number" ;;
+            403)
+              echo "::error::Docker Hub denied deletion of $GITHUB_REPOSITORY:pr-$number (HTTP 403)." \
+                "Check that the configured token has delete permission for this repository." >&2
+              exit 1
+              ;;
             404) echo "Tag pr-$number is already absent" ;;
             *) echo "::error::Deleting pr-$number failed (HTTP $status)" >&2; exit 1 ;;
           esac

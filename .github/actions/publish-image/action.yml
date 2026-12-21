@@ -14,6 +14,9 @@ inputs:
     description: snapshot for main builds or release for stable releases
     required: true
 outputs:
+  digest:
+    description: Verified multi-architecture index digest
+    value: ${{ steps.publish.outputs.digest }}
   image:
     description: Immutable multi-architecture image reference
     value: ${{ steps.publish.outputs.image }}

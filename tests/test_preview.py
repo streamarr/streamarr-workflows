@@ -288,6 +288,35 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertFalse((preview.root / 'authenticated').exists())
         self.assertEqual(preview.state()['tags'], {})
 
+    def test_shouldExplainRequiredPermissionWithoutCredentialsWhenHubForbidsCleanup(self):
+        preview = self.preview()
+        tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+        preview.state(tags=tags, delete_error=403)
+
+        result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(preview.state()['tags'], tags)
+        self.assertIn('::error::', result.stderr)
+        self.assertIn('HTTP 403', result.stderr)
+        self.assertIn('delete permission', result.stderr)
+        self.assertIn(f'{WEB}:pr-42', result.stderr)
+        for secret in ['fixture-user', 'fixture-password', 'fixture-bearer']:
+            self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_shouldExplainAuthenticationFailureWhenHubRefusesTokenExchange(self):
+        preview = self.preview()
+        before = preview.state(auth_denied=True)
+
+        result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(preview.state(), before)
+        self.assertIn('403', result.stderr)
+        self.assertIn('::error::Docker Hub authentication failed', result.stderr)
+        self.assertIn('repository access', result.stderr)
+        self.assertNotIn('fixture-', result.stdout + result.stderr)
+
     def test_shouldPublishOnlyCallerPreviewWhenTrustedCommentRequestsIt(self):
         for repository in [SERVER, WEB]:
             for association in ['OWNER', 'MEMBER', 'COLLABORATOR']:
@@ -303,4 +332,4 @@ class PreviewWorkflowTests(unittest.TestCase):
                     self.assertEqual(state['reactions'], {
                         f'repos/{repository}/issues/comments/84/reactions': 'content=rocket'})
                     self.assertEqual(state['comments'], {f'repos/{repository}/issues/42/comments':
-                        f'body=Preview image published:\n\n```\ndocker pull {repository}:pr-42\n```'})
+                        f'body=Preview image published from {REVISION}:\n\n```\ndocker pull {repository}:pr-42\n```'})

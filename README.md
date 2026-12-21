@@ -14,7 +14,7 @@ merge.
 | --- | --- | --- |
 | `release-please.yml` | Release App client ID and PEM private key, optional `project-type` | Processes merged releases, maintains release PRs and queues Maven snapshot-version PR auto-merge |
 | `validate-release.yml` | Optional `project-type`, published `vX.Y.Z` tag for a manual retry | Validated stable `version` and source `revision` |
-| `publish-image.yml` | Image repository, version, source revision, publication kind, and native receipt artifact pattern | Immutable `image` output and publication receipts |
+| `publish-image.yml` | Image repository, version, source revision, publication kind, and native receipt artifact pattern | Verified index `digest`, compatibility `image` reference and publication receipts |
 | `authorize-preview.yml` | PR comment event, `pull-requests: read` | Authorized same-repository PR head as `revision` |
 | `publish-preview.yml` | Trusted PR comment event, verified `preview-image` artifact and Docker Hub secrets | One Linux amd64 `pr-<number>` image, rocket reaction and pull instructions |
 | `preview-cleanup.yml` | Closed PR event and Docker Hub secrets | Deletes just that PR's preview tag |
@@ -49,6 +49,10 @@ to **both** release workflows. Keep the native Release Please manifest and
 `chore(main): release X.Y.Z` so reruns can adopt an existing draft. The release App
 still prepares the draft. A maintainer edits and publishes it. Node skips the Maven
 auto-merge requirement and never queues snapshot PRs.
+
+To start at `v0.1.0`, set `"initial-version": "0.1.0"` in the root package
+under `packages["."]`. A starting manifest entry of `0.0.0` alone does not
+select the first release version.
 
 For a repository with a long untagged history, set the top-level `bootstrap-sha`
 in `release-please-config.json` to the full commit on `main` immediately before
@@ -213,15 +217,17 @@ prove who built the image. Never promote preview artifacts to stable tags.
 with the full checked-out SHA. The serialized publisher reauthorizes the request,
 loads this attempt's archive without executing the image, verifies the platform and
 label, then checks permissions and the open PR head again immediately before login.
-It only pushes `pr-<number>`. GitHub and Docker Hub do not share a transaction, so a
-push to the branch after that check needs a fresh command. Retry the whole run since
-the local image name includes the attempt.
+It only pushes `pr-<number>` and comments with the checked SHA and pull command.
+GitHub and Docker Hub do not share a transaction, so a push to the branch after that
+check needs a fresh command. Retry the whole run since the local image name includes
+the attempt.
 
 Use a separate close workflow. Publication and cleanup share the `preview-<number>`
 concurrency group, so a close can queue behind a running push. Keep that group free
 in the caller. A missing tag succeeds. Other Hub failures fail the job. Cleanup needs
-a Docker Hub user token with deletion rights. Skip fork closures in the caller and
-the shared job. Neither needs a checkout.
+a Docker Hub user token with deletion rights. A 403 during deletion leaves the tag
+in place. Check the token's delete permission for the image repository before retrying.
+Skip fork closures in the caller and the shared job. Neither needs a checkout.
 
 ```yaml
 on:
@@ -355,8 +361,18 @@ The `published-image-<source-revision>` artifact contains `image.json`, the nati
 and Docker's index and metadata. `image.json` records version, source revision, immutable image
 reference, and both native references. Worker-specific contract metadata remains in its OCI label.
 
+Use the reusable workflow's `digest` output for the verified multi-platform index.
+It contains only `sha256:` and 64 lowercase hexadecimal characters. A repository
+namespace may match a masked Docker Hub username, so the job sends only the digest.
+For compatibility, the workflow constructs `image` from the public `image-repository`
+input and the digest. Both outputs are empty if the digest does not reach the workflow.
+
 The [web application](https://github.com/streamarr/streamarr-web) owns its compatibility
-record. Use the stable publisher's immutable `image` output for deployment pins.
+record. To select a deployment pin, require a successful stable publication and download
+`published-image-<source-revision>` from the same run. Check that `image.json` matches
+the validated revision and version and that its `image` equals the expected repository
+plus `@` and the verified `digest`. Fail on a missing or invalid digest or any mismatch.
+Never fall back to a mutable tag.
 
 ## Renovate preset
 

@@ -70,6 +70,9 @@ def hub():
     if url == 'https://hub.docker.com/v2/auth/token':
         if json.load(sys.stdin) != {'identifier': 'fixture-user', 'secret': 'fixture-password'}:
             sys.exit('Invalid login')
+        if state.get('auth_denied'):
+            print('curl: (22) The requested URL returned error: 403', file=sys.stderr)
+            sys.exit(22)
         state['session'] = state.get('token', 'fixture-bearer')
         print(json.dumps({'access_token': state['session']}))
     elif url.startswith('https://hub.docker.com/v2/repositories/') and '--request' in args:

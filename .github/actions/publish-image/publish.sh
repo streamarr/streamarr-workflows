@@ -65,8 +65,10 @@ if [[ $PUBLICATION_KIND == release ]]; then
 fi
 docker buildx imagetools create --metadata-file image-metadata.json \
   --tag "${IMAGE_REPOSITORY}:${tag}" "${references[@]}"
-digest=$(jq -er '."containerimage.descriptor".digest' image-metadata.json)
-if [[ ! $digest =~ ^sha256:[a-f0-9]{64}$ ]]; then
+if ! digest=$(jq -ser '
+    select(length == 1) | .[0] | ."containerimage.descriptor".digest as $digest |
+    select((has("containerimage.digest") | not) or ."containerimage.digest" == $digest) |
+    $digest | strings | select(test("\\Asha256:[a-f0-9]{64}\\z"))' image-metadata.json); then
   echo 'The registry did not return a valid manifest digest.' >&2
   exit 1
 fi
@@ -98,4 +100,5 @@ jq -n --arg source "$SOURCE_REVISION" --arg version "$IMAGE_VERSION" --arg image
   '{sourceRevision: $source, version: $version, image: $image, nativeImages: {amd64: $amd64, arm64: $arm64}}' \
   > image.json
 echo "image=${image}" >> "$GITHUB_OUTPUT"
+echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 cat image.json >> "$GITHUB_STEP_SUMMARY"

@@ -24,9 +24,12 @@ on:
       dockerhub-token:
         required: true
     outputs:
+      digest:
+        description: Verified multi-architecture index digest
+        value: ${{ jobs.publish.outputs.digest }}
       image:
         description: Immutable multi-architecture image reference
-        value: ${{ jobs.publish.outputs.image }}
+        value: ${{ jobs.publish.outputs.digest && format('{0}@{1}', inputs.image-repository, jobs.publish.outputs.digest) || '' }}
 
 permissions:
   contents: read
@@ -39,7 +42,9 @@ jobs:
       group: publish-image-${{ inputs.image-repository }}-${{ inputs.publication-kind }}
       cancel-in-progress: false
     outputs:
-      image: ${{ steps.publish.outputs.image }}
+      # A Hub username can match the repository namespace. The runner suppresses
+      # job outputs containing a masked value, so only forward the index digest.
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       - name: Download verified native image receipts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

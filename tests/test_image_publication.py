@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+from publication_outputs import PublicationOutputs, step_outputs
+
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = 'streamarr/streamarr-server'
@@ -67,7 +69,7 @@ class ImagePublicationTests(unittest.TestCase):
             'sourceRevision': REVISION, 'version': '1.2.3-SNAPSHOT', 'image': f'{IMAGE}@{INDEX}',
             'nativeImages': {'amd64': f'{IMAGE}@{AMD64}', 'arm64': f'{IMAGE}@{ARM64}'},
         })
-        self.assertEqual((self.root / 'output').read_text(), f'image={IMAGE}@{INDEX}\n')
+        self.assertEqual(step_outputs(self.root), {'image': f'{IMAGE}@{INDEX}', 'digest': INDEX})
 
     def test_shouldPublishStableAndLatestWhenVerifiedImagesBelongToLatestRelease(self):
         self.environment.update(PUBLICATION_KIND='release', IMAGE_VERSION='1.2.3',
@@ -79,7 +81,7 @@ class ImagePublicationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.images()[f'{IMAGE}:1.2.3'], self.native)
         self.assertEqual(self.images()[f'{IMAGE}:latest'], self.native)
-        self.assertEqual((self.root / 'output').read_text(), f'image={IMAGE}@{INDEX}\n')
+        self.assertEqual(step_outputs(self.root), {'image': f'{IMAGE}@{INDEX}', 'digest': INDEX})
 
     def test_shouldKeepNewerSnapshotWhenAnOlderMainRunIsRetried(self):
         newer = [{'digest': 'sha256:' + '9' * 64}]
@@ -317,7 +319,7 @@ class ImagePublicationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.images()[f'{web}:1.2.3'], self.native)
         self.assertEqual(self.images()[f'{web}:latest'], self.native)
-        self.assertEqual((self.root / 'output').read_text(), f'image={web}@{INDEX}\n')
+        self.assertEqual(step_outputs(self.root), {'image': f'{web}@{INDEX}', 'digest': INDEX})
         self.assertEqual(json.loads((self.root / 'image.json').read_text()), {
             'sourceRevision': REVISION, 'version': '1.2.3', 'image': f'{web}@{INDEX}',
             'nativeImages': {'amd64': f'{web}@{AMD64}', 'arm64': f'{web}@{ARM64}'},
@@ -332,7 +334,50 @@ class ImagePublicationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.images(), before | {f'{web}:sha-{REVISION}': self.native,
                          f'{web}:1.2.3-SNAPSHOT': self.native, f'{web}@{INDEX}': self.native})
-        self.assertEqual((self.root / 'output').read_text(), f'image={web}@{INDEX}\n')
+        self.assertEqual(step_outputs(self.root), {'image': f'{web}@{INDEX}', 'digest': INDEX})
+
+    def test_shouldReturnVerifiedIndexToCallerWhenHubUsernameMasksNamespace(self):
+        web = self.use_web_repository()
+        self.registry_state(metadata={'containerimage.descriptor': {'digest': INDEX},
+                                      'containerimage.digest': INDEX})
+        self.environment.update(PUBLICATION_KIND='release', IMAGE_VERSION='1.2.3',
+                                GITHUB_EVENT_NAME='release', GITHUB_EVENT_ACTION='released',
+                                GITHUB_REF='refs/tags/v1.2.3')
+
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = PublicationOutputs(self.root, repository=web, revision=REVISION, masked=['streamarr'])
+        self.assertEqual(outputs.caller, {'image': f'{web}@{INDEX}', 'digest': INDEX})
+        self.assertEqual(outputs.dropped, set())
+        artifact = outputs.artifacts[f'published-image-{REVISION}']
+        self.assertEqual(artifact['image.json']['image'], outputs.caller['image'])
+        self.assertEqual(artifact['image.json']['sourceRevision'], REVISION)
+        self.assertEqual(artifact['image-metadata.json']['containerimage.descriptor']['digest'], INDEX)
+
+    def test_shouldWithholdBothOutputsWhenVerifiedDigestDoesNotReachWorkflow(self):
+        result = self.publish()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = PublicationOutputs(self.root, repository=IMAGE, revision=REVISION, masked=[INDEX])
+        self.assertEqual(outputs.dropped, {'digest'})
+        self.assertEqual(outputs.caller, {'digest': '', 'image': ''})
+
+    def test_shouldWithholdDigestWhenRegistryMetadataLacksAnExactIndexDigest(self):
+        for metadata in [{}, {'containerimage.digest': INDEX},
+                         {'containerimage.descriptor': {'digest': None}},
+                         {'containerimage.descriptor': {'digest': 'sha256:' + 'A' * 64}},
+                         {'containerimage.descriptor': {'digest': INDEX + '\n'}},
+                         {'containerimage.descriptor': {'digest': INDEX}, 'containerimage.digest': ARM64}]:
+            with self.subTest(metadata=metadata):
+                self.registry_state(metadata=metadata)
+                result = self.publish()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('manifest digest', result.stderr)
+                self.assertNotIn(f'{IMAGE}:1.2.3-SNAPSHOT', self.images())
+                self.assertFalse((self.root / 'output').exists())
+                self.assertFalse((self.root / 'image.json').exists())
 
     def test_shouldPublishWorkerImageWhenCalledFromWorkerRepository(self):
         worker = 'streamarr/streamarr-transcode-worker'
