@@ -1,0 +1,21 @@
+name: Authorize preview build
+
+on:
+  workflow_call:
+    outputs:
+      revision:
+        description: Authorized pull request head commit.
+        value: ${{ jobs.authorize.outputs.revision }}
+
+permissions:
+  pull-requests: read
+
+jobs:
+  authorize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.authorize.outputs.revision }}
+    steps:
+      - id: authorize
+        uses: $/.github/actions/authorize-preview

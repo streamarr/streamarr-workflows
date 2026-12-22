@@ -1,0 +1,14 @@
+name: Authorize a preview
+description: Resolve the open pull request after checking the command and writer access.
+outputs:
+  revision:
+    description: Current pull request head commit.
+    value: ${{ steps.check.outputs.revision }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/authorize.sh"

@@ -8,12 +8,15 @@ inputs:
     description: Full revision recorded in both verified native image receipts
     required: true
   version:
-    description: Maven version of the verified images
+    description: Release or snapshot version of the verified images
     required: true
   publication-kind:
     description: snapshot for main builds or release for stable releases
     required: true
 outputs:
+  digest:
+    description: Verified multi-architecture index digest
+    value: ${{ steps.publish.outputs.digest }}
   image:
     description: Immutable multi-architecture image reference
     value: ${{ steps.publish.outputs.image }}

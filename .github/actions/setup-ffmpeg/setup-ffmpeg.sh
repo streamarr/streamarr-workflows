@@ -15,11 +15,12 @@ target() {
 }
 
 sha256() {
+  local file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d ' ' -f 1
+    sha256sum "$file" | cut -d ' ' -f 1
     return
   fi
-  shasum -a 256 "$1" | cut -d ' ' -f 1
+  shasum -a 256 "$file" | cut -d ' ' -f 1
 }
 
 [[ "${FFMPEG_RELEASE}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-streamarr\.[0-9]+$ ]] \

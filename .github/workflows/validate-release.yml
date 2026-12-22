@@ -3,6 +3,11 @@ name: Validate release
 on:
   workflow_call:
     inputs:
+      project-type:
+        description: Release Please strategy (maven or node).
+        required: false
+        type: string
+        default: maven
       tag:
         description: Published release tag to retry. Leave empty for release events.
         required: false
@@ -10,7 +15,7 @@ on:
         default: ''
     outputs:
       version:
-        description: Stable Maven version.
+        description: Stable release version.
         value: ${{ jobs.validate_release.outputs.version }}
       revision:
         description: Validated release commit.
@@ -33,6 +38,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        if: inputs.project-type == 'maven'
         with:
           java-version: '25'
           distribution: zulu
@@ -41,4 +47,5 @@ jobs:
         id: release
         uses: $/.github/actions/validate-release
         with:
+          project-type: ${{ inputs.project-type }}
           tag: ${{ inputs.tag || github.event.release.tag_name }}

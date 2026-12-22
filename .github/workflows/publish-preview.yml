@@ -1,0 +1,93 @@
+name: Publish preview image
+
+on:
+  workflow_call:
+    secrets:
+      dockerhub-username:
+        required: true
+      dockerhub-token:
+        required: true
+
+permissions:
+  pull-requests: write
+
+jobs:
+  publish_preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: preview-${{ github.event.issue.number }}
+      queue: max
+    steps:
+      - id: authorized
+        uses: $/.github/actions/authorize-preview
+
+      - name: React to command
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          comment=$(jq -er '.comment.id' "$GITHUB_EVENT_PATH")
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$comment/reactions" -f content=rocket --silent
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-image
+          path: ${{ runner.temp }}/preview-image
+
+      - name: Load and check the current build before login
+        env:
+          EXPECTED_HEAD: ${{ steps.authorized.outputs.revision }}
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/preview-image/preview-image.tar"
+          [[ -f "$archive" && ! -L "$archive" ]] || { echo 'Missing preview image archive' >&2; exit 1; }
+          docker image load --platform linux/amd64 --input "$archive" >/dev/null
+          build="index.docker.io/$GITHUB_REPOSITORY:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-x86_64"
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$build")
+          [[ $platform == linux/amd64 ]] || { echo 'Expected a Linux amd64 image' >&2; exit 1; }
+          if ! docker image inspect --format '{{json .Config.Labels}}' "$build" |
+              jq -e --arg head "${EXPECTED_HEAD:?Missing authorized revision}" \
+                '.["org.opencontainers.image.revision"] == $head' >/dev/null; then
+            echo 'Missing or stale preview revision, comment /deploy-preview again' >&2
+            exit 1
+          fi
+          number=$(jq -er '.issue.number' "$GITHUB_EVENT_PATH")
+          docker tag "$build" "index.docker.io/$GITHUB_REPOSITORY:pr-$number"
+
+      # The head can move while the archive downloads or loads, even inside the queue.
+      - id: current
+        uses: $/.github/actions/authorize-preview
+
+      - name: Require the checked image to still match the open pull request
+        env:
+          EXPECTED_HEAD: ${{ steps.authorized.outputs.revision }}
+          CURRENT_HEAD: ${{ steps.current.outputs.revision }}
+        shell: bash
+        run: |
+          if [[ "$CURRENT_HEAD" != "$EXPECTED_HEAD" ]]; then
+            echo 'Pull request head changed, comment /deploy-preview again' >&2
+            exit 1
+          fi
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.dockerhub-username }}
+          password: ${{ secrets.dockerhub-token }}
+
+      - name: Publish preview image
+        shell: bash
+        run: |
+          number=$(jq -er '.issue.number' "$GITHUB_EVENT_PATH")
+          docker push "index.docker.io/$GITHUB_REPOSITORY:pr-$number"
+
+      - name: Comment on PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.current.outputs.revision }}
+        shell: bash
+        run: |
+          number=$(jq -er '.issue.number' "$GITHUB_EVENT_PATH")
+          body=$(printf 'Preview image published from %s:\n\n```\ndocker pull %s:pr-%s\n```' \
+            "$REVISION" "$GITHUB_REPOSITORY" "$number")
+          gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f "body=$body" --silent

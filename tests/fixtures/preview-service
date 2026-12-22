@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""GitHub and Docker command boundaries used by the isolated preview jobs."""
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+
+root = Path(os.environ['RUNNER_TEMP'])
+state_file = root / 'services.json'
+state = json.loads(state_file.read_text())
+tool = Path(sys.argv[0]).name
+args = sys.argv[1:]
+
+
+def github():
+    if args[0] != 'api' or os.environ.get('GH_TOKEN') != 'fixture-github':
+        sys.exit('GitHub authentication required')
+    path = args[1]
+    if '/pulls/' in path:
+        print(json.dumps(state['pulls'][path]))
+    elif path.endswith('/permission'):
+        print(json.dumps({'permission': state['permissions'][path]}))
+    elif path.endswith('/reactions'):
+        state['reactions'][path] = args[args.index('-f') + 1]
+    elif path.endswith('/comments'):
+        state['comments'][path] = args[args.index('-f') + 1]
+    else:
+        sys.exit('Unsupported GitHub request')
+
+
+def docker():
+    images = state['local']
+    if args[:2] == ['image', 'load']:
+        if (root / 'authenticated').exists() or {'GH_TOKEN', 'DOCKERHUB_TOKEN'} & os.environ.keys():
+            sys.exit('Archive loaded with credentials')
+        if args[args.index('--platform') + 1] != 'linux/amd64':
+            sys.exit('Expected a single linux/amd64 platform')
+        with tarfile.open(args[args.index('--input') + 1]) as archive:
+            for image in json.load(archive.extractfile('manifest.json')):
+                config = json.load(archive.extractfile(image['Config']))
+                for tag in image['RepoTags']:
+                    images[tag] = config
+        if 'pull_after_load' in state:
+            path = 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/pulls/42'
+            state['pulls'][path] = state.pop('pull_after_load')
+    elif args[:3] == ['image', 'inspect', '--format'] and args[3] == '{{.Os}}/{{.Architecture}}':
+        config = images[args[4]]
+        print(config['os'] + '/' + config['architecture'])
+    elif args[:4] == ['image', 'inspect', '--format', '{{json .Config.Labels}}']:
+        print(json.dumps(images[args[4]]['config']['Labels']))
+    elif args[0] == 'tag':
+        images[args[2]] = images[args[1]]
+    elif args[0] == 'push' and (root / 'authenticated').exists():
+        if state.get('push_failure'):
+            sys.exit('Registry unavailable')
+        if '--all-tags' in args or '-a' in args:
+            targets = [tag for tag in images if tag.split(':')[0] == args[-1]]
+        else:
+            targets = [args[1]]
+        for target in targets:
+            config = images[target]
+            state['tags'][target] = config['os'] + '/' + config['architecture']
+    else:
+        sys.exit('Unsupported Docker command')
+
+
+def hub():
+    url = args[-1]
+    if url == 'https://hub.docker.com/v2/auth/token':
+        if json.load(sys.stdin) != {'identifier': 'fixture-user', 'secret': 'fixture-password'}:
+            sys.exit('Invalid login')
+        if state.get('auth_denied'):
+            print('curl: (22) The requested URL returned error: 403', file=sys.stderr)
+            sys.exit(22)
+        state['session'] = state.get('token', 'fixture-bearer')
+        print(json.dumps({'access_token': state['session']}))
+    elif url.startswith('https://hub.docker.com/v2/repositories/') and '--request' in args:
+        if args[args.index('--request') + 1] != 'DELETE':
+            sys.exit('Expected DELETE')
+        state['delete_attempted'] = True
+        state_file.write_text(json.dumps(state))
+        if sys.stdin.read() != 'Authorization: Bearer ' + state['session'] + '\n':
+            sys.exit('Missing bearer token')
+        tag = url.removeprefix('https://hub.docker.com/v2/repositories/').replace('/tags/', ':')
+        key = 'index.docker.io/' + tag
+        if 'delete_error' in state:
+            print(state['delete_error'])
+        elif key in state['tags']:
+            del state['tags'][key]
+            print(204)
+        else:
+            print(404)
+    else:
+        sys.exit('Unsupported registry request')
+
+
+{'gh': github, 'docker': docker, 'curl': hub}[tool]()
+state_file.write_text(json.dumps(state))
