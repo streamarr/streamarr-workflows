@@ -7,6 +7,8 @@ from preview_fixture import CALLERS, PreviewFixture, REVISION, SERVER, WEB, comm
 # streamarr-transcode is the start of an allowed name. The rest extend each allowed name on either side.
 OUTSIDERS = ['streamarr/unrelated', 'streamarr/streamarr-ffmpeg', 'streamarr/streamarr-transcode',
              *(f'fork-{caller}' for caller in CALLERS), *(f'{caller}-fork' for caller in CALLERS)]
+# A fixed pull request number can match at most one caller.
+PULL_REQUESTS = dict(zip(CALLERS, [7, 42, 108, 1315]))
 
 
 def closed(*, repository=WEB, origin=None, number=42, state='closed'):
@@ -16,23 +18,23 @@ def closed(*, repository=WEB, origin=None, number=42, state='closed'):
 
 
 class PreviewWorkflowTests(unittest.TestCase):
-    def preview(self, *, repository=WEB):
+    def preview(self, *, repository=WEB, number=42):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        return PreviewFixture(directory.name, repository=repository)
+        return PreviewFixture(directory.name, repository=repository, number=number)
 
     def test_shouldRemoveOnlyMatchingPreviewWhenPullRequestCloses(self):
-        for repository in CALLERS:
+        for repository, number in PULL_REQUESTS.items():
             with self.subTest(repository=repository):
                 preview = self.preview(repository=repository)
-                keep = {f'index.docker.io/{repo}:{tag}': 'linux/amd64'
-                        for repo in CALLERS for tag in ['latest', '1.2.3', 'pr-43', 'pr-42']}
-                deleted = f'index.docker.io/{repository}:pr-42'
+                keep = {f'index.docker.io/{repo}:{tag}': 'linux/amd64' for repo in CALLERS
+                        for tag in ['latest', '1.2.3', *(f'pr-{other}' for other in PULL_REQUESTS.values())]}
+                deleted = f'index.docker.io/{repository}:pr-{number}'
                 preview.state(tags=keep)
                 del keep[deleted]
 
                 result = preview.run(workflow='preview-cleanup', event_name='pull_request',
-                                     event=closed(repository=repository))
+                                     event=closed(repository=repository, number=number))
 
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(preview.state()['tags'], keep)
@@ -143,18 +145,19 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertEqual(preview.state(), before)
 
     def test_shouldSucceedWithoutDeletePermissionWhenPreviewTagIsAbsent(self):
-        for repository in CALLERS:
+        for repository, number in PULL_REQUESTS.items():
             with self.subTest(repository=repository):
                 preview = self.preview(repository=repository)
-                others = {f'index.docker.io/{repo}:{tag}': 'linux/amd64'
-                          for repo in CALLERS for tag in ['latest', 'pr-43', 'pr-42']}
-                del others[f'index.docker.io/{repository}:pr-42']
+                others = {f'index.docker.io/{repo}:{tag}': 'linux/amd64' for repo in CALLERS
+                          for tag in ['latest', *(f'pr-{other}' for other in PULL_REQUESTS.values())]}
+                del others[f'index.docker.io/{repository}:pr-{number}']
                 preview.state(tags=others, delete_error=403)
 
                 result = preview.run(workflow='preview-cleanup', event_name='pull_request',
-                                     event=closed(repository=repository))
+                                     event=closed(repository=repository, number=number))
 
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn('delete_attempted', preview.state())
                 self.assertEqual(preview.state()['tags'], others)
 
     def test_shouldSucceedWhenPreviewDisappearsBetweenLookupAndDeletion(self):
@@ -167,18 +170,46 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertEqual(preview.state()['tags'], {})
 
     def test_shouldKeepPreviewAndExplainWithoutCredentialsWhenTagLookupFails(self):
-        for error in ['000', 302, 401, 403, 429, 500]:
+        for error in [302, 401, 403, 429, 500]:
             with self.subTest(status=error):
                 preview = self.preview()
-                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+                tags = {f'index.docker.io/{WEB}:{tag}': 'linux/amd64' for tag in ['pr-42', 'pr-1315']}
                 preview.state(tags=tags, lookup_error=error)
+
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request',
+                                     event=closed(number=1315))
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('delete_attempted', preview.state())
+                self.assertEqual(preview.state()['tags'], tags)
+                self.assertIn(f'::error::Looking up {WEB}:pr-1315 failed (HTTP {error})', result.stderr)
+                self.assertNotIn('fixture-', result.stdout + result.stderr)
+
+    def test_shouldKeepPreviewWhenConnectionBreaksDuringTagLookup(self):
+        for status, curl_exit in [(0, 28), (200, 18), (404, 18)]:
+            with self.subTest(status=status):
+                preview = self.preview()
+                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+                preview.state(tags=tags, lookup_error=status, lookup_exit=curl_exit)
+
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('delete_attempted', preview.state())
+                self.assertEqual(preview.state()['tags'], tags)
+                self.assertIn('failed (HTTP 000)', result.stderr)
+
+    def test_shouldFailCleanupWhenConnectionBreaksDuringDeletion(self):
+        for status, curl_exit in [(0, 28), (404, 18)]:
+            with self.subTest(status=status):
+                preview = self.preview()
+                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+                preview.state(tags=tags, delete_error=status, delete_exit=curl_exit)
 
                 result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(preview.state()['tags'], tags)
-                self.assertIn(f'::error::Looking up {WEB}:pr-42 failed (HTTP {error})', result.stderr)
-                self.assertNotIn('fixture-', result.stdout + result.stderr)
 
     def test_shouldStopBeforeDeletionWhenHubReturnsNoAccessToken(self):
         preview = self.preview()
@@ -220,14 +251,15 @@ class PreviewWorkflowTests(unittest.TestCase):
                     self.assertFalse((preview.root / 'authenticated').exists())
 
     def test_shouldReturnExactHeadWhenWriterAuthorizesSameRepositoryPreview(self):
-        for repository in CALLERS:
+        for repository, number in PULL_REQUESTS.items():
             for permission in ['write', 'maintain', 'admin']:
                 with self.subTest(repository=repository, permission=permission):
-                    preview = self.preview(repository=repository)
+                    preview = self.preview(repository=repository, number=number)
                     preview.permission(permission)
                     before = preview.state()
 
-                    result = preview.run(workflow='authorize-preview', event=comment(repository=repository))
+                    result = preview.run(workflow='authorize-preview',
+                                         event=comment(repository=repository, number=number))
 
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(preview.outputs, {'revision': REVISION})
@@ -340,17 +372,17 @@ class PreviewWorkflowTests(unittest.TestCase):
 
     def test_shouldExplainRequiredPermissionWithoutCredentialsWhenHubForbidsCleanup(self):
         preview = self.preview()
-        tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+        tags = {f'index.docker.io/{WEB}:{tag}': 'linux/amd64' for tag in ['pr-42', 'pr-1315']}
         preview.state(tags=tags, delete_error=403)
 
-        result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+        result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed(number=1315))
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(preview.state()['tags'], tags)
         self.assertIn('::error::', result.stderr)
         self.assertIn('HTTP 403', result.stderr)
         self.assertIn('delete permission', result.stderr)
-        self.assertIn(f'{WEB}:pr-42', result.stderr)
+        self.assertIn(f'{WEB}:pr-1315', result.stderr)
         for secret in ['fixture-user', 'fixture-password', 'fixture-bearer']:
             self.assertNotIn(secret, result.stdout + result.stderr)
 
@@ -368,18 +400,18 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertNotIn('fixture-', result.stdout + result.stderr)
 
     def test_shouldPublishOnlyCallerPreviewWhenTrustedCommentRequestsIt(self):
-        for repository in CALLERS:
+        for repository, number in PULL_REQUESTS.items():
             for association in ['OWNER', 'MEMBER', 'COLLABORATOR']:
                 with self.subTest(repository=repository, association=association):
-                    preview = self.preview(repository=repository)
+                    preview = self.preview(repository=repository, number=number)
                     preview.archive()
-                    event = comment(repository=repository, association=association)
+                    event = comment(repository=repository, association=association, number=number)
                     result = preview.run(event=event)
 
                     self.assertEqual(result.returncode, 0, result.stderr)
                     state = preview.state()
-                    self.assertEqual(state['tags'], {f'index.docker.io/{repository}:pr-42': 'linux/amd64'})
+                    self.assertEqual(state['tags'], {f'index.docker.io/{repository}:pr-{number}': 'linux/amd64'})
                     self.assertEqual(state['reactions'], {
-                        f'repos/{repository}/issues/comments/84/reactions': 'content=rocket'})
-                    self.assertEqual(state['comments'], {f'repos/{repository}/issues/42/comments':
-                        f'body=Preview image published from {REVISION}:\n\n```\ndocker pull {repository}:pr-42\n```'})
+                        f'repos/{repository}/issues/comments/{1000 + number}/reactions': 'content=rocket'})
+                    self.assertEqual(state['comments'], {f'repos/{repository}/issues/{number}/comments':
+                        f'body=Preview image published from {REVISION}:\n\n```\ndocker pull {repository}:pr-{number}\n```'})

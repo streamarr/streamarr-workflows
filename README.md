@@ -242,6 +242,11 @@ permission for the image repository before retrying. A tag that disappears after
 lookup also succeeds. Cleanup trusts a 404 from Docker Hub, so a passing run for a PR
 without a preview does not show that the token can read or delete tags.
 
+Both requests use Docker Hub's legacy path `/v2/repositories/<owner>/<name>/tags/<tag>`.
+Docker's [API reference](https://docs.docker.com/reference/api/hub/latest/) documents the
+tag lookup only under `/v2/namespaces/`, documents no tag deletion, and says that legacy
+repository paths reject organization access tokens with a 403. Supply a user token.
+
 ```yaml
 on:
   pull_request:
