@@ -12,26 +12,30 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = 'streamarr/streamarr-server'
 WEB = 'streamarr/streamarr-web'
+WORKER = 'streamarr/streamarr-transcode-worker'
+WATCHER = 'streamarr/streamarr-library-watcher'
+CALLERS = [SERVER, WEB, WORKER, WATCHER]
 REVISION = 'a' * 40
 
 
-def comment(*, repository=WEB, association='MEMBER', body='/deploy-preview'):
+def comment(*, repository=WEB, association='MEMBER', body='/deploy-preview', number=42):
     return {'action': 'created', 'repository': {'full_name': repository},
-            'issue': {'number': 42, 'pull_request': {'url': f'https://api.github.com/repos/{repository}/pulls/42'}},
-            'comment': {'id': 84, 'body': body, 'author_association': association,
+            'issue': {'number': number,
+                      'pull_request': {'url': f'https://api.github.com/repos/{repository}/pulls/{number}'}},
+            'comment': {'id': 1000 + number, 'body': body, 'author_association': association,
                         'user': {'login': 'preview-writer'}}}
 
 
 class PreviewFixture:
     """Run the Bash steps with local service fakes, simulating download and login actions."""
-    def __init__(self, directory, *, repository=WEB):
+    def __init__(self, directory, *, repository=WEB, number=42):
         self.root = Path(directory)
         self.repository = repository
         self.outputs = {}
         self.artifact = self.root / 'preview-image.tar'
         self.services = self.root / 'services.json'
         self.services.write_text(json.dumps({
-            'pulls': {f'repos/{repository}/pulls/42': self.pull()},
+            'pulls': {f'repos/{repository}/pulls/{number}': self.pull()},
             'permissions': {f'repos/{repository}/collaborators/preview-writer/permission': 'write'},
             'local': {}, 'tags': {}, 'reactions': {}, 'comments': {}
         }))
@@ -82,8 +86,7 @@ class PreviewFixture:
                 return subprocess.CompletedProcess([], 0, '', '')
         if not authorize:
             context = 'issue' if workflow == 'publish-preview' else 'pull_request'
-            group = job['concurrency']['group'].replace('${{ github.event.' + context + '.number }}', '42')
-            assert group == 'preview-42' and job['concurrency']['queue'] == 'max'
+            assert job['concurrency'] == {'group': 'preview-${{ github.event.' + context + '.number }}', 'queue': 'max'}
         payload = self.root / 'event.json'
         payload.write_text(json.dumps(event))
         environment = dict(PATH=str(self.root) + os.pathsep + os.environ['PATH'],

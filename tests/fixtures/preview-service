@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """GitHub and Docker command boundaries used by the isolated preview jobs."""
+import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tarfile
 
@@ -65,35 +67,63 @@ def docker():
         sys.exit('Unsupported Docker command')
 
 
-def hub():
-    url = args[-1]
+def hub(method, url, headers, data):
+    """Answer one request with a status, a body and the exit code of a broken transfer."""
     if url == 'https://hub.docker.com/v2/auth/token':
-        if json.load(sys.stdin) != {'identifier': 'fixture-user', 'secret': 'fixture-password'}:
+        if (method != 'POST' or 'Content-Type: application/json' not in headers
+                or json.loads(data) != {'identifier': 'fixture-user', 'secret': 'fixture-password'}):
             sys.exit('Invalid login')
         if state.get('auth_denied'):
-            print('curl: (22) The requested URL returned error: 403', file=sys.stderr)
-            sys.exit(22)
+            return 403, 'fixture-response', 0
         state['session'] = state.get('token', 'fixture-bearer')
-        print(json.dumps({'access_token': state['session']}))
-    elif url.startswith('https://hub.docker.com/v2/repositories/') and '--request' in args:
-        if args[args.index('--request') + 1] != 'DELETE':
-            sys.exit('Expected DELETE')
-        state['delete_attempted'] = True
-        state_file.write_text(json.dumps(state))
-        if sys.stdin.read() != 'Authorization: Bearer ' + state['session'] + '\n':
-            sys.exit('Missing bearer token')
-        tag = url.removeprefix('https://hub.docker.com/v2/repositories/').replace('/tags/', ':')
-        key = 'index.docker.io/' + tag
-        if 'delete_error' in state:
-            print(state['delete_error'])
-        elif key in state['tags']:
-            del state['tags'][key]
-            print(204)
-        else:
-            print(404)
-    else:
+        return 200, json.dumps({'access_token': state['session']}), 0
+    route = re.fullmatch(r'https://hub\.docker\.com/v2/repositories/([^/:]+/[^/:]+)/tags/([^/:]+)', url)
+    if not route or method not in ['GET', 'DELETE']:
         sys.exit('Unsupported registry request')
+    step = {'GET': 'lookup', 'DELETE': 'delete'}[method]
+    if method == 'DELETE':
+        state['delete_attempted'] = True
+    if 'Authorization: Bearer ' + state['session'] not in headers:
+        return 401, 'fixture-response', 0
+    if step + '_error' in state:
+        return state[step + '_error'], 'fixture-response', state.get(step + '_exit', 0)
+    key = 'index.docker.io/{}:{}'.format(*route.groups())
+    if key not in state['tags']:
+        return 404, 'fixture-response', 0
+    if method == 'DELETE' or state.pop('removed_after_lookup', False):
+        del state['tags'][key]
+    return (204, '', 0) if method == 'DELETE' else (200, 'fixture-response', 0)
 
 
-{'gh': github, 'docker': docker, 'curl': hub}[tool]()
+def curl():
+    """Model the curl options that decide what a caller sends and sees. Reject any other option."""
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    for flag in ['--fail', '--silent', '--show-error']:
+        parser.add_argument(flag, action='store_true')
+    for option in ['--request', '--data-binary', '--write-out']:
+        parser.add_argument(option)
+    parser.add_argument('--output', choices=['/dev/null'])
+    parser.add_argument('--header', action='append', default=[])
+    parser.add_argument('url')
+    options = parser.parse_args()
+    if 'fixture-' in ' '.join(args):
+        sys.exit('Credential on the command line')
+    data = sys.stdin.read() if '@-' in [options.data_binary, *options.header] else ''
+    headers = [line for header in options.header for line in (data.splitlines() if header == '@-' else [header])]
+    method = options.request or ('GET' if options.data_binary is None else 'POST')
+    status, body, code = hub(method, options.url, headers, data)
+    state_file.write_text(json.dumps(state))
+    if options.fail and status >= 400:
+        body, code = '', 22
+    if options.output is None:
+        print(body, end='')
+    if options.write_out:
+        # curl reports the status it received even when it then fails, or 000 without a response.
+        print(options.write_out.replace('%{http_code}', f'{status:03}'), end='')
+    if code and (options.show_error or not options.silent):
+        print(f'curl: ({code}) HTTP {status:03}', file=sys.stderr)
+    sys.exit(code)
+
+
+{'gh': github, 'docker': docker, 'curl': curl}[tool]()
 state_file.write_text(json.dumps(state))

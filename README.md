@@ -17,7 +17,7 @@ merge.
 | `publish-image.yml` | Image repository, version, source revision, publication kind, and native receipt artifact pattern | Verified index `digest`, compatibility `image` reference and publication receipts |
 | `authorize-preview.yml` | PR comment event, `pull-requests: read` | Authorized same-repository PR head as `revision` |
 | `publish-preview.yml` | Trusted PR comment event, verified `preview-image` artifact and Docker Hub secrets | One Linux amd64 `pr-<number>` image, rocket reaction and pull instructions |
-| `preview-cleanup.yml` | Closed PR event and Docker Hub secrets | Deletes just that PR's preview tag |
+| `preview-cleanup.yml` | Closed PR event and Docker Hub secrets | Deletes just that PR's preview tag, if it exists |
 
 Keep Release Please configuration in the application repository. Pass the organization
 secrets `ORG_STREAMARR_RELEASE_CLIENT_ID` and `ORG_STREAMARR_RELEASE_PRIVATE_KEY` as
@@ -109,7 +109,11 @@ For example, `0.1.0` advances the development version to `0.1.1-SNAPSHOT`. Pass 
 same development version to the native builds and `publish-image.yml` with
 `publication-kind: snapshot`. A stable release of `v0.1.0` still publishes `0.1.0`.
 
-### Migrate server and web previews
+### Adopt previews
+
+Only `streamarr-server`, `streamarr-web`, `streamarr-transcode-worker` and
+`streamarr-library-watcher` can call the preview workflows. The authorization and cleanup
+gates each hold that list and reject every other repository.
 
 Put this adapter on the application's default branch. Replace `<sha>` with the same
 reviewed workflows commit in all three calls. The initial Actions filter compares
@@ -120,7 +124,9 @@ branch of the calling repository can yield a `revision`. The gate takes no input
 secrets. Never fall back to a branch or the default checkout when its output is empty.
 
 This example uses the server's Pack build. For web, replace the checkout through the
-Pack step with the web steps below.
+Pack step with the web steps below. The worker and the library watcher replace the Pack
+step with their own image build, which must tag the image `$BUILD_IMAGE` and set its
+`org.opencontainers.image.revision` label to `$REVISION`.
 
 ```yaml
 on:
@@ -204,8 +210,8 @@ Keep the application's Caddy, browser and pinned server checks in that action.
 
 **Build isolation.** Use a fresh hosted runner with no publishing secrets. Do not restore
 or save Actions caches anywhere in the preview build, including implicit setup caches.
-Disable Node's `package-manager-cache` and omit Maven caching. Keep trusted main and
-release jobs separate. Audit every nested action. A `$/` action can itself use a
+Disable Node's `package-manager-cache` and omit Maven and Rust caching. Keep trusted main
+and release jobs separate. Audit every nested action. A `$/` action can itself use a
 `./` action from the PR workspace. Load no composite action from the PR checkout.
 
 The build still runs application code under the default branch's `issue_comment`
@@ -224,10 +230,22 @@ the attempt.
 
 Use a separate close workflow. Publication and cleanup share the `preview-<number>`
 concurrency group, so a close can queue behind a running push. Keep that group free
-in the caller. A missing tag succeeds. Other Hub failures fail the job. Cleanup needs
-a Docker Hub user token with deletion rights. A 403 during deletion leaves the tag
-in place. Check the token's delete permission for the image repository before retrying.
-Skip fork closures in the caller and the shared job. Neither needs a checkout.
+in the caller. Skip fork closures in the caller and the shared job. Neither needs a
+checkout.
+
+Cleanup signs in and looks up the exact `pr-<number>` tag before deleting it. When the
+lookup returns 404, the job succeeds without attempting a deletion, so closing a PR that
+never had a preview needs no delete permission. Any other lookup failure fails the job
+and leaves the tag in place. Removing an existing tag needs a Docker Hub user token with
+deletion rights. A 403 during deletion leaves the tag in place. Check the token's delete
+permission for the image repository before retrying. A tag that disappears after the
+lookup also succeeds. Cleanup trusts a 404 from Docker Hub, so a passing run for a PR
+without a preview does not show that the token can read or delete tags.
+
+Both requests use Docker Hub's legacy path `/v2/repositories/<owner>/<name>/tags/<tag>`.
+Docker's [API reference](https://docs.docker.com/reference/api/hub/latest/) documents the
+tag lookup only under `/v2/namespaces/`, documents no tag deletion, and says that legacy
+repository paths reject organization access tokens with a 403. Supply a user token.
 
 ```yaml
 on:
