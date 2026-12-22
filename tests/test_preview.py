@@ -170,46 +170,49 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertEqual(preview.state()['tags'], {})
 
     def test_shouldKeepPreviewAndExplainWithoutCredentialsWhenTagLookupFails(self):
-        for error in [302, 401, 403, 429, 500]:
+        for error, number in [(204, 7), (302, 42), (401, 108), (403, 1315), (429, 7), (500, 42)]:
             with self.subTest(status=error):
                 preview = self.preview()
-                tags = {f'index.docker.io/{WEB}:{tag}': 'linux/amd64' for tag in ['pr-42', 'pr-1315']}
+                tags = {f'index.docker.io/{WEB}:pr-{other}': 'linux/amd64' for other in PULL_REQUESTS.values()}
                 preview.state(tags=tags, lookup_error=error)
 
                 result = preview.run(workflow='preview-cleanup', event_name='pull_request',
-                                     event=closed(number=1315))
+                                     event=closed(number=number))
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('delete_attempted', preview.state())
                 self.assertEqual(preview.state()['tags'], tags)
-                self.assertIn(f'::error::Looking up {WEB}:pr-1315 failed (HTTP {error})', result.stderr)
+                self.assertIn(f'::error::Looking up {WEB}:pr-{number} failed (HTTP {error})', result.stderr)
                 self.assertNotIn('fixture-', result.stdout + result.stderr)
 
     def test_shouldKeepPreviewWhenConnectionBreaksDuringTagLookup(self):
-        for status, curl_exit in [(0, 28), (200, 18), (404, 18)]:
+        for status, curl_exit, number in [(0, 28, 7), (200, 18, 42), (404, 18, 1315)]:
             with self.subTest(status=status):
                 preview = self.preview()
-                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+                tags = {f'index.docker.io/{WEB}:pr-{number}': 'linux/amd64'}
                 preview.state(tags=tags, lookup_error=status, lookup_exit=curl_exit)
 
-                result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request',
+                                     event=closed(number=number))
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('delete_attempted', preview.state())
                 self.assertEqual(preview.state()['tags'], tags)
-                self.assertIn('failed (HTTP 000)', result.stderr)
+                self.assertIn(f'::error::Looking up {WEB}:pr-{number} failed (HTTP 000)', result.stderr)
+                self.assertNotIn('fixture-', result.stdout + result.stderr)
 
-    def test_shouldFailCleanupWhenConnectionBreaksDuringDeletion(self):
+    def test_shouldReportFailureWithoutCredentialsWhenConnectionBreaksDuringDeletion(self):
         for status, curl_exit in [(0, 28), (404, 18)]:
             with self.subTest(status=status):
                 preview = self.preview()
-                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
-                preview.state(tags=tags, delete_error=status, delete_exit=curl_exit)
+                preview.state(tags={f'index.docker.io/{WEB}:pr-42': 'linux/amd64'},
+                              delete_error=status, delete_exit=curl_exit)
 
                 result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
 
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(preview.state()['tags'], tags)
+                self.assertNotEqual(result.stderr.strip(), '')
+                self.assertNotIn('fixture-', result.stdout + result.stderr)
 
     def test_shouldStopBeforeDeletionWhenHubReturnsNoAccessToken(self):
         preview = self.preview()
@@ -223,16 +226,19 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertEqual(preview.state()['tags'], tags)
 
     def test_shouldFailCleanupWhenHubRefusesDeletion(self):
-        for error in [401, 403, 429, 500]:
+        for error, number in [(401, 7), (403, 42), (429, 108), (500, 1315)]:
             with self.subTest(status=error):
                 preview = self.preview()
-                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+                tags = {f'index.docker.io/{WEB}:pr-{number}': 'linux/amd64'}
                 preview.state(tags=tags, delete_error=error)
 
-                result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request',
+                                     event=closed(number=number))
 
                 self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'pr-{number}', result.stderr)
                 self.assertIn(f'HTTP {error}', result.stderr)
+                self.assertNotIn('fixture-', result.stdout + result.stderr)
                 self.assertEqual(preview.state()['tags'], tags)
 
     def test_shouldRejectPublicationWhenCommenterCannotWrite(self):

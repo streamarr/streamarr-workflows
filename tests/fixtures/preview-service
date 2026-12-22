@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tarfile
 
@@ -69,13 +70,15 @@ def docker():
 def hub(method, url, headers, data):
     """Answer one request with a status, a body and the exit code of a broken transfer."""
     if url == 'https://hub.docker.com/v2/auth/token':
-        if json.loads(data) != {'identifier': 'fixture-user', 'secret': 'fixture-password'}:
+        if (method != 'POST' or 'Content-Type: application/json' not in headers
+                or json.loads(data) != {'identifier': 'fixture-user', 'secret': 'fixture-password'}):
             sys.exit('Invalid login')
         if state.get('auth_denied'):
             return 403, 'fixture-response', 0
         state['session'] = state.get('token', 'fixture-bearer')
         return 200, json.dumps({'access_token': state['session']}), 0
-    if not url.startswith('https://hub.docker.com/v2/repositories/') or method not in ['GET', 'DELETE']:
+    route = re.fullmatch(r'https://hub\.docker\.com/v2/repositories/([^/:]+/[^/:]+)/tags/([^/:]+)', url)
+    if not route or method not in ['GET', 'DELETE']:
         sys.exit('Unsupported registry request')
     step = {'GET': 'lookup', 'DELETE': 'delete'}[method]
     if method == 'DELETE':
@@ -84,7 +87,7 @@ def hub(method, url, headers, data):
         return 401, 'fixture-response', 0
     if step + '_error' in state:
         return state[step + '_error'], 'fixture-response', state.get(step + '_exit', 0)
-    key = 'index.docker.io/' + url.removeprefix('https://hub.docker.com/v2/repositories/').replace('/tags/', ':')
+    key = 'index.docker.io/{}:{}'.format(*route.groups())
     if key not in state['tags']:
         return 404, 'fixture-response', 0
     if method == 'DELETE' or state.pop('removed_after_lookup', False):
@@ -97,8 +100,9 @@ def curl():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     for flag in ['--fail', '--silent', '--show-error']:
         parser.add_argument(flag, action='store_true')
-    for option in ['--request', '--data-binary', '--output', '--write-out']:
+    for option in ['--request', '--data-binary', '--write-out']:
         parser.add_argument(option)
+    parser.add_argument('--output', choices=['/dev/null'])
     parser.add_argument('--header', action='append', default=[])
     parser.add_argument('url')
     options = parser.parse_args()
