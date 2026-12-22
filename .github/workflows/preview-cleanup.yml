@@ -46,9 +46,24 @@ jobs:
             exit 1
           fi
           url="https://hub.docker.com/v2/repositories/$GITHUB_REPOSITORY/tags/pr-$number"
-          status=$(printf 'Authorization: Bearer %s\n' "$token" |
-            curl --silent --show-error --request DELETE --header @- \
-              --output /dev/null --write-out '%{http_code}' "$url")
+          tag_status() {
+            local method=$1
+            printf 'Authorization: Bearer %s\n' "$token" |
+              curl --silent --show-error --request "$method" --header @- \
+                --output /dev/null --write-out '%{http_code}' "$url"
+          }
+          # Docker Hub can refuse to delete a tag that does not exist (HTTP 403), so look it up first.
+          status=$(tag_status GET) || status=000
+          case "$status" in
+            200) ;;
+            404) echo "Tag pr-$number is already absent"; exit 0 ;;
+            *)
+              echo "::error::Looking up $GITHUB_REPOSITORY:pr-$number failed (HTTP $status)." \
+                "The tag was not deleted." >&2
+              exit 1
+              ;;
+          esac
+          status=$(tag_status DELETE)
           case "$status" in
             204) echo "Deleted pr-$number" ;;
             403)

@@ -142,13 +142,43 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(preview.state(), before)
 
-    def test_shouldSucceedWhenPreviewHasAlreadyBeenDeleted(self):
+    def test_shouldSucceedWithoutDeletePermissionWhenPreviewTagIsAbsent(self):
+        for repository in CALLERS:
+            with self.subTest(repository=repository):
+                preview = self.preview(repository=repository)
+                others = {f'index.docker.io/{repo}:{tag}': 'linux/amd64'
+                          for repo in CALLERS for tag in ['latest', 'pr-43', 'pr-42']}
+                del others[f'index.docker.io/{repository}:pr-42']
+                preview.state(tags=others, delete_error=403)
+
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request',
+                                     event=closed(repository=repository))
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(preview.state()['tags'], others)
+
+    def test_shouldSucceedWhenPreviewDisappearsBetweenLookupAndDeletion(self):
         preview = self.preview()
+        preview.state(tags={f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}, removed_after_lookup=True)
 
         result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(preview.state()['tags'], {})
+
+    def test_shouldKeepPreviewAndExplainWithoutCredentialsWhenTagLookupFails(self):
+        for error in ['000', 302, 401, 403, 429, 500]:
+            with self.subTest(status=error):
+                preview = self.preview()
+                tags = {f'index.docker.io/{WEB}:pr-42': 'linux/amd64'}
+                preview.state(tags=tags, lookup_error=error)
+
+                result = preview.run(workflow='preview-cleanup', event_name='pull_request', event=closed())
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(preview.state()['tags'], tags)
+                self.assertIn(f'::error::Looking up {WEB}:pr-42 failed (HTTP {error})', result.stderr)
+                self.assertNotIn('fixture-', result.stdout + result.stderr)
 
     def test_shouldStopBeforeDeletionWhenHubReturnsNoAccessToken(self):
         preview = self.preview()

@@ -65,6 +65,13 @@ def docker():
         sys.exit('Unsupported Docker command')
 
 
+def answer(status):
+    # Like curl, print the response body unless --output discards it.
+    print('' if '--output' in args else 'fixture-response', status, sep='')
+    if status == '000':
+        sys.exit('curl: (28) Connection timed out')
+
+
 def hub():
     url = args[-1]
     if url == 'https://hub.docker.com/v2/auth/token':
@@ -75,22 +82,29 @@ def hub():
             sys.exit(22)
         state['session'] = state.get('token', 'fixture-bearer')
         print(json.dumps({'access_token': state['session']}))
-    elif url.startswith('https://hub.docker.com/v2/repositories/') and '--request' in args:
-        if args[args.index('--request') + 1] != 'DELETE':
-            sys.exit('Expected DELETE')
-        state['delete_attempted'] = True
-        state_file.write_text(json.dumps(state))
+    elif url.startswith('https://hub.docker.com/v2/repositories/'):
+        method = args[args.index('--request') + 1] if '--request' in args else 'GET'
+        if method not in ['GET', 'DELETE']:
+            sys.exit('Expected GET or DELETE')
+        if method == 'DELETE':
+            state['delete_attempted'] = True
+            state_file.write_text(json.dumps(state))
         if sys.stdin.read() != 'Authorization: Bearer ' + state['session'] + '\n':
             sys.exit('Missing bearer token')
         tag = url.removeprefix('https://hub.docker.com/v2/repositories/').replace('/tags/', ':')
         key = 'index.docker.io/' + tag
-        if 'delete_error' in state:
-            print(state['delete_error'])
-        elif key in state['tags']:
-            del state['tags'][key]
-            print(204)
+        error = {'GET': 'lookup_error', 'DELETE': 'delete_error'}[method]
+        if error in state:
+            answer(state[error])
+        elif key not in state['tags']:
+            answer(404)
+        elif method == 'GET':
+            if state.pop('removed_after_lookup', False):
+                del state['tags'][key]
+            answer(200)
         else:
-            print(404)
+            del state['tags'][key]
+            answer(204)
     else:
         sys.exit('Unsupported registry request')
 

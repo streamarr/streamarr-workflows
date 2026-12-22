@@ -17,7 +17,7 @@ merge.
 | `publish-image.yml` | Image repository, version, source revision, publication kind, and native receipt artifact pattern | Verified index `digest`, compatibility `image` reference and publication receipts |
 | `authorize-preview.yml` | PR comment event, `pull-requests: read` | Authorized same-repository PR head as `revision` |
 | `publish-preview.yml` | Trusted PR comment event, verified `preview-image` artifact and Docker Hub secrets | One Linux amd64 `pr-<number>` image, rocket reaction and pull instructions |
-| `preview-cleanup.yml` | Closed PR event and Docker Hub secrets | Deletes just that PR's preview tag |
+| `preview-cleanup.yml` | Closed PR event and Docker Hub secrets | Deletes just that PR's preview tag, if it exists |
 
 Keep Release Please configuration in the application repository. Pass the organization
 secrets `ORG_STREAMARR_RELEASE_CLIENT_ID` and `ORG_STREAMARR_RELEASE_PRIVATE_KEY` as
@@ -230,10 +230,17 @@ the attempt.
 
 Use a separate close workflow. Publication and cleanup share the `preview-<number>`
 concurrency group, so a close can queue behind a running push. Keep that group free
-in the caller. A missing tag succeeds. Other Hub failures fail the job. Cleanup needs
-a Docker Hub user token with deletion rights. A 403 during deletion leaves the tag
-in place. Check the token's delete permission for the image repository before retrying.
-Skip fork closures in the caller and the shared job. Neither needs a checkout.
+in the caller. Skip fork closures in the caller and the shared job. Neither needs a
+checkout.
+
+Cleanup signs in and looks up the exact `pr-<number>` tag before deleting it. When the
+lookup returns 404, the job succeeds without attempting a deletion, so closing a PR that
+never had a preview needs no delete permission. Any other lookup failure fails the job
+and leaves the tag in place. Removing an existing tag needs a Docker Hub user token with
+deletion rights. A 403 during deletion leaves the tag in place. Check the token's delete
+permission for the image repository before retrying. A tag that disappears after the
+lookup also succeeds. Cleanup trusts a 404 from Docker Hub, so a passing run for a PR
+without a preview does not show that the token can read or delete tags.
 
 ```yaml
 on:
