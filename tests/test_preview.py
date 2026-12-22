@@ -1,7 +1,12 @@
 import tempfile
 import unittest
 
-from preview_fixture import PreviewFixture, REVISION, SERVER, WEB, comment
+from preview_fixture import CALLERS, PreviewFixture, REVISION, SERVER, WEB, comment
+
+
+# streamarr-transcode is the start of an allowed name. The rest extend each allowed name on either side.
+OUTSIDERS = ['streamarr/unrelated', 'streamarr/streamarr-ffmpeg', 'streamarr/streamarr-transcode',
+             *(f'fork-{caller}' for caller in CALLERS), *(f'{caller}-fork' for caller in CALLERS)]
 
 
 def closed(*, repository=WEB, origin=None, number=42, state='closed'):
@@ -17,11 +22,11 @@ class PreviewWorkflowTests(unittest.TestCase):
         return PreviewFixture(directory.name, repository=repository)
 
     def test_shouldRemoveOnlyMatchingPreviewWhenPullRequestCloses(self):
-        for repository in [SERVER, WEB]:
+        for repository in CALLERS:
             with self.subTest(repository=repository):
                 preview = self.preview(repository=repository)
                 keep = {f'index.docker.io/{repo}:{tag}': 'linux/amd64'
-                        for repo in [SERVER, WEB] for tag in ['latest', '1.2.3', 'pr-43', 'pr-42']}
+                        for repo in CALLERS for tag in ['latest', '1.2.3', 'pr-43', 'pr-42']}
                 deleted = f'index.docker.io/{repository}:pr-42'
                 preview.state(tags=keep)
                 del keep[deleted]
@@ -64,6 +69,20 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(preview.state(), before)
                 self.assertFalse((preview.root / 'authenticated').exists())
+
+    def test_shouldLeaveServicesUntouchedWhenCallerIsNotAPreviewRepository(self):
+        for repository in OUTSIDERS:
+            for workflow, name, event in [('authorize-preview', 'issue_comment', comment(repository=repository)),
+                                          ('preview-cleanup', 'pull_request', closed(repository=repository))]:
+                with self.subTest(repository=repository, workflow=workflow):
+                    preview = self.preview(repository=repository)
+                    before = preview.state(tags={f'index.docker.io/{repository}:pr-42': 'linux/amd64'})
+
+                    result = preview.run(workflow=workflow, event_name=name, event=event)
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(preview.outputs, {})
+                    self.assertEqual(preview.state(), before)
 
     def test_shouldLeaveTagDeletedWhenPullRequestClosesDuringBuild(self):
         preview = self.preview()
@@ -156,21 +175,22 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertEqual(preview.state()['tags'], tags)
 
     def test_shouldRejectPublicationWhenCommenterCannotWrite(self):
-        for permission in ['read', 'triage', 'none', None]:
-            with self.subTest(permission=permission):
-                preview = self.preview()
-                preview.permission(permission)
-                preview.archive()
-                before = preview.state()
+        for repository in CALLERS:
+            for permission in ['read', 'triage', 'none', None]:
+                with self.subTest(repository=repository, permission=permission):
+                    preview = self.preview(repository=repository)
+                    preview.permission(permission)
+                    preview.archive()
+                    before = preview.state()
 
-                result = preview.run(event=comment())
+                    result = preview.run(event=comment(repository=repository))
 
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(preview.state(), before)
-                self.assertFalse((preview.root / 'authenticated').exists())
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(preview.state(), before)
+                    self.assertFalse((preview.root / 'authenticated').exists())
 
     def test_shouldReturnExactHeadWhenWriterAuthorizesSameRepositoryPreview(self):
-        for repository in [WEB, SERVER]:
+        for repository in CALLERS:
             for permission in ['write', 'maintain', 'admin']:
                 with self.subTest(repository=repository, permission=permission):
                     preview = self.preview(repository=repository)
@@ -184,7 +204,7 @@ class PreviewWorkflowTests(unittest.TestCase):
                     self.assertEqual(preview.state(), before)
 
     def test_shouldWithholdBuildAndPublicationWhenHeadIsNotAnImmutableLocalCommit(self):
-        for repository in [WEB, SERVER]:
+        for repository in CALLERS:
             for change in [{'origin': 'fork/example'}, {'state': 'closed'}, {'revision': ''},
                            {'revision': 'abc123'}, {'revision': 'A' * 40}, {'revision': None},
                            {'revision': REVISION + '\n'}]:
@@ -217,7 +237,7 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertEqual(preview.outputs, {})
 
     def test_shouldWithholdLoginWhenImageRevisionIsMissingOrStale(self):
-        for repository in [SERVER, WEB]:
+        for repository in CALLERS:
             for revision in [None, 'b' * 40, REVISION + '\n']:
                 with self.subTest(repository=repository, revision=revision):
                     preview = self.preview(repository=repository)
@@ -234,7 +254,7 @@ class PreviewWorkflowTests(unittest.TestCase):
                     self.assertEqual(preview.state()['comments'], {})
 
     def test_shouldPushOnlyPreviewTagWhenMatchingImageCarriesStableTags(self):
-        for repository in [WEB, SERVER]:
+        for repository in CALLERS:
             with self.subTest(repository=repository):
                 preview = self.preview(repository=repository)
                 prefix = f'index.docker.io/{repository}'
@@ -248,7 +268,7 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertEqual(preview.state()['tags'], protected | {f'{prefix}:pr-42': 'linux/amd64'})
 
     def test_shouldKeepNewerPreviewWhenPullRequestMovesOrClosesDuringLoad(self):
-        for repository in [WEB, SERVER]:
+        for repository in CALLERS:
             for change in [{'revision': 'b' * 40}, {'state': 'closed'}]:
                 with self.subTest(repository=repository, change=change):
                     preview = self.preview(repository=repository)
@@ -264,7 +284,7 @@ class PreviewWorkflowTests(unittest.TestCase):
                     self.assertEqual(preview.state()['comments'], {})
 
     def test_shouldSkipCleanupWithoutHubSessionWhenForkPullRequestCloses(self):
-        for repository in [SERVER, WEB]:
+        for repository in CALLERS:
             with self.subTest(repository=repository):
                 preview = self.preview(repository=repository)
                 before = preview.state(tags={f'index.docker.io/{repository}:pr-42': 'untouched'})
@@ -318,7 +338,7 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertNotIn('fixture-', result.stdout + result.stderr)
 
     def test_shouldPublishOnlyCallerPreviewWhenTrustedCommentRequestsIt(self):
-        for repository in [SERVER, WEB]:
+        for repository in CALLERS:
             for association in ['OWNER', 'MEMBER', 'COLLABORATOR']:
                 with self.subTest(repository=repository, association=association):
                     preview = self.preview(repository=repository)

@@ -25,7 +25,8 @@ jobs:
           jq -e '
             env.GITHUB_EVENT_NAME == "pull_request" and .action == "closed" and
             .repository.full_name == env.GITHUB_REPOSITORY and
-            (.repository.full_name | IN("streamarr/streamarr-server", "streamarr/streamarr-web")) and
+            (.repository.full_name | IN("streamarr/streamarr-server", "streamarr/streamarr-web",
+              "streamarr/streamarr-transcode-worker", "streamarr/streamarr-library-watcher")) and
             .pull_request.state == "closed" and .pull_request.number == .number and
             (.number | type == "number" and . > 0 and . == floor)
           ' "$GITHUB_EVENT_PATH" >/dev/null || { echo 'Invalid preview cleanup event' >&2; exit 1; }

@@ -109,7 +109,11 @@ For example, `0.1.0` advances the development version to `0.1.1-SNAPSHOT`. Pass 
 same development version to the native builds and `publish-image.yml` with
 `publication-kind: snapshot`. A stable release of `v0.1.0` still publishes `0.1.0`.
 
-### Migrate server and web previews
+### Adopt previews
+
+Only `streamarr-server`, `streamarr-web`, `streamarr-transcode-worker` and
+`streamarr-library-watcher` can call the preview workflows. The authorization and cleanup
+gates each hold that list and reject every other repository.
 
 Put this adapter on the application's default branch. Replace `<sha>` with the same
 reviewed workflows commit in all three calls. The initial Actions filter compares
@@ -120,7 +124,9 @@ branch of the calling repository can yield a `revision`. The gate takes no input
 secrets. Never fall back to a branch or the default checkout when its output is empty.
 
 This example uses the server's Pack build. For web, replace the checkout through the
-Pack step with the web steps below.
+Pack step with the web steps below. The worker and the library watcher replace the Pack
+step with their own image build, which must tag the image `$BUILD_IMAGE` and set its
+`org.opencontainers.image.revision` label to `$REVISION`.
 
 ```yaml
 on:
@@ -204,8 +210,8 @@ Keep the application's Caddy, browser and pinned server checks in that action.
 
 **Build isolation.** Use a fresh hosted runner with no publishing secrets. Do not restore
 or save Actions caches anywhere in the preview build, including implicit setup caches.
-Disable Node's `package-manager-cache` and omit Maven caching. Keep trusted main and
-release jobs separate. Audit every nested action. A `$/` action can itself use a
+Disable Node's `package-manager-cache` and omit Maven and Rust caching. Keep trusted main
+and release jobs separate. Audit every nested action. A `$/` action can itself use a
 `./` action from the PR workspace. Load no composite action from the PR checkout.
 
 The build still runs application code under the default branch's `issue_comment`

@@ -5,7 +5,8 @@ jq -e '
   def positive_id: type == "number" and . > 0 and . == floor;
   env.GITHUB_EVENT_NAME == "issue_comment" and .action == "created" and
   .repository.full_name == env.GITHUB_REPOSITORY and
-  (.repository.full_name | IN("streamarr/streamarr-server", "streamarr/streamarr-web")) and
+  (.repository.full_name | IN("streamarr/streamarr-server", "streamarr/streamarr-web",
+    "streamarr/streamarr-transcode-worker", "streamarr/streamarr-library-watcher")) and
   (.issue.pull_request | type == "object") and (.issue.number | positive_id) and
   (.comment.id | positive_id) and .comment.body == "/deploy-preview" and
   (.comment.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))

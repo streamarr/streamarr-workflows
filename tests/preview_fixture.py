@@ -12,6 +12,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = 'streamarr/streamarr-server'
 WEB = 'streamarr/streamarr-web'
+WORKER = 'streamarr/streamarr-transcode-worker'
+WATCHER = 'streamarr/streamarr-library-watcher'
+CALLERS = [SERVER, WEB, WORKER, WATCHER]
 REVISION = 'a' * 40
 
 
